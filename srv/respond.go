@@ -11,7 +11,7 @@ import "github.com/lionkov/ninep"
 func (req *Req) RespondError(err interface{}) {
 	switch e := err.(type) {
 	case *ninep.Error:
-		ninep.PackRerror(req.Rc, e.Error(), uint32(e.Errornum), req.Conn.Dotu)
+		ninep.PackRerror(req.Rc, e.Err, uint32(e.Errornum), req.Conn.Dotu)
 	case error:
 		ninep.PackRerror(req.Rc, e.Error(), uint32(ninep.EIO), req.Conn.Dotu)
 	default:
