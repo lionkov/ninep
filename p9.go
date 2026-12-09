@@ -252,15 +252,18 @@ const (
 	NOUID uint32 = 0xFFFFFFFF // no uid specified
 )
 
-// Error values
+// Error values: Linux's errnos, which 9P2000.u and 9P2000.L carry
 const (
 	EPERM   = 1
 	ENOENT  = 2
 	EIO     = 5
+	E2BIG   = 7
 	EACCES  = 13
 	EEXIST  = 17
 	ENOTDIR = 20
+	EISDIR  = 21
 	EINVAL  = 22
+	ENOSYS  = 38
 )
 
 // Error represents a 9P2000 (and 9P2000.u) error

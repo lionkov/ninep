@@ -21,14 +21,26 @@ func (srv *Srv) version(req *Req) {
 		return
 	}
 
+	// A version string that does not begin with "9P2000" is one this
+	// server does not understand: version(5) answers it with "unknown",
+	// and no session begins.
+	if !strings.HasPrefix(tc.Version, "9P2000") {
+		conn.versioned.Store(false)
+		req.RespondRversion(conn.Msize, "unknown")
+		return
+	}
+
 	if tc.Msize < conn.Msize {
 		conn.Msize = tc.Msize
 	}
 
-	conn.Dotu = tc.Version == "9P2000.u" && srv.Dotu
 	ver := "9P2000"
-	if conn.Dotu {
-		ver = "9P2000.u"
+	conn.Dotu, conn.Dotl = false, false
+	switch {
+	case tc.Version == "9P2000.L" && srv.Dotl:
+		ver, conn.Dotl = "9P2000.L", true
+	case tc.Version == "9P2000.u" && srv.Dotu:
+		ver, conn.Dotu = "9P2000.u", true
 	}
 
 	/* make sure that the responses of all current requests will be ignored */
@@ -67,7 +79,7 @@ func (srv *Srv) auth(req *Req) {
 	}
 
 	var user ninep.User = nil
-	if tc.Unamenum != ninep.NOUID && conn.Dotu {
+	if tc.Unamenum != ninep.NOUID && (conn.Dotu || conn.Dotl) {
 		user = srv.Upool.Uid2User(int(tc.Unamenum))
 	} else if tc.Uname != "" {
 		user = srv.Upool.Uname2User(tc.Uname)
@@ -124,7 +136,7 @@ func (srv *Srv) attach(req *Req) {
 	}
 
 	var user ninep.User = nil
-	if tc.Unamenum != ninep.NOUID && conn.Dotu {
+	if tc.Unamenum != ninep.NOUID && (conn.Dotu || conn.Dotl) {
 		user = srv.Upool.Uid2User(int(tc.Unamenum))
 	} else if tc.Uname != "" {
 		user = srv.Upool.Uname2User(tc.Uname)
@@ -279,7 +291,7 @@ func (srv *Srv) open(req *Req) {
 // An Ropen opens the fid. A refused Topen leaves it as it was: open, if
 // the Topen was refused because it was.
 func (srv *Srv) openPost(req *Req) {
-	if req.Fid != nil && req.Rc != nil && req.Rc.Type == ninep.Ropen && !req.flushed() {
+	if req.Fid != nil && req.answered(ninep.Ropen) {
 		req.Fid.opened = true
 	}
 }
@@ -361,6 +373,11 @@ func (srv *Srv) read(req *Req) {
 		return
 	}
 
+	if fid.xattr != nil {
+		srv.xattrRead(req)
+		return
+	}
+
 	if !fid.opened || (fid.Omode&3) == ninep.OWRITE {
 		req.RespondError(Ebaduse)
 		return
@@ -412,6 +429,11 @@ func (srv *Srv) write(req *Req) {
 		return
 	}
 
+	if fid.xattr != nil {
+		srv.xattrWrite(req)
+		return
+	}
+
 	if !fid.opened || (fid.Type&ninep.QTDIR) != 0 || (fid.Omode&3) == ninep.OREAD {
 		req.RespondError(Ebaduse)
 		return
@@ -440,6 +462,11 @@ func (srv *Srv) clunk(req *Req) {
 		return
 	}
 
+	if fid.xattr != nil {
+		srv.xattrClunk(req)
+		return
+	}
+
 	(req.Conn.Srv.ops).(ReqOps).Clunk(req)
 }
 
@@ -451,7 +478,16 @@ func (srv *Srv) clunkPost(req *Req) {
 	}
 }
 
-func (srv *Srv) remove(req *Req) { (req.Conn.Srv.ops).(ReqOps).Remove(req) }
+func (srv *Srv) remove(req *Req) {
+	// An attribute fid names no file to remove; the fid is freed all
+	// the same, as a failed Tremove's is.
+	if req.Fid.xattr != nil {
+		req.RespondError(Ebaduse)
+		return
+	}
+
+	(req.Conn.Srv.ops).(ReqOps).Remove(req)
+}
 
 func (srv *Srv) removePost(req *Req) {
 	if req.Fid != nil && !req.flushed() {

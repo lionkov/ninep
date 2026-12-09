@@ -104,7 +104,8 @@ func (conn *Conn) recv() {
 
 				break
 			}
-			fc, err, fcsize := ninep.Unpack(buf, conn.Dotu)
+			// A 9P2000.L Tattach carries n_uname, as a 9P2000.u one does.
+			fc, err, fcsize := ninep.Unpack(buf, conn.Dotu || conn.Dotl)
 			if err != nil {
 				log.Println(fmt.Sprintf("invalid packet : %v %v", err, buf))
 				conn.conn.Close()

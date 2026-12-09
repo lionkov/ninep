@@ -22,11 +22,6 @@ abort the requests in progress and free every fid. `Srv.version` marks
 the requests flushed but leaves `Conn.Fidpool` as it was, so the old
 session's fids stay valid in the new one.
 
-### Tversion answers any version string with "9P2000"
-
-`Srv.version` replies "9P2000" to every string it does not recognise. A
-version string that does not begin with "9P2000" should get "unknown".
-
 ### Every connection allocates eight times the server's msize
 
 `Conn.recv` allocates a buffer of `8 * Msize` before the client has

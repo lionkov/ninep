@@ -42,8 +42,11 @@ var Ebadoffset error = &ninep.Error{"bad offset in directory read", ninep.EINVAL
 var Edirchange error = &ninep.Error{"cannot convert between files and directories", ninep.EINVAL}
 var Enouser error = &ninep.Error{"unknown user", ninep.EINVAL}
 var Enotimpl error = &ninep.Error{"not implemented", ninep.EINVAL}
-var errNoVersion error = &ninep.Error{"Non-Tversion message received before Tversion sent", ninep.EINVAL}
-var Ebadname error = &ninep.Error{"invalid file name", ninep.EINVAL}
+var errNoVersion error = &ninep.Error{Err: "Non-Tversion message received before Tversion sent", Errornum: ninep.EINVAL}
+var Ebadname error = &ninep.Error{Err: "invalid file name", Errornum: ninep.EINVAL}
+var Eisdir error = &ninep.Error{Err: "is a directory", Errornum: ninep.EISDIR}
+var errUnknownType error = &ninep.Error{Err: "unknown message type", Errornum: ninep.EINVAL}
+var errNotDotl error = &ninep.Error{Err: "not a 9P2000.L request", Errornum: ninep.ENOSYS}
 
 // Authentication operations. The file server should implement them if
 // it requires user authentication. The authentication in 9P2000 is
@@ -135,6 +138,55 @@ type ReqOps interface {
 	Wstat(*Req)
 }
 
+// Request operations for 9P2000.L. A file server that sets Srv.Dotl must
+// implement them as well as ReqOps; Start fails otherwise. A 9P2000.L
+// connection uses ReqOps for Attach, Walk, Read, Write, Clunk and Remove,
+// and never Open, Create, Stat or Wstat.
+//
+// srv checks what it can before an operation sees a request: its fids
+// exist; Fid, and Dfid, are directories where the request needs one;
+// names are single entries; a fid is open, or not, as the request needs;
+// counts fit the connection's msize. A fid made by Txattrwalk or
+// Txattrcreate reaches none of these operations but Xattrcommit.
+type ReqOpsL interface {
+	Statfs(*Req)
+	Lopen(*Req)   // Tc.Flags holds the LO* flags
+	Lcreate(*Req) // create Tc.Name in the directory Fid, which becomes the new file's fid
+	Symlink(*Req)
+	Mknod(*Req)
+	Rename(*Req) // Fid to Tc.Name in the directory Dfid
+	Readlink(*Req)
+	Getattr(*Req)
+	Setattr(*Req)
+
+	// Xattrwalk responds with RespondRxattrwalk and the value of the
+	// attribute Tc.Name of Fid, or, if the name is empty, Fid's attribute
+	// names, each followed by a NUL. srv keeps the value with Newfid and
+	// serves the reads of it.
+	Xattrwalk(*Req)
+
+	// Xattrcreate accepts the attribute Tc.Name of Tc.AttrSize bytes
+	// with Tc.Flags (XATTR*) for Fid, with RespondRxattrcreate, or
+	// refuses it. srv collects the value the client writes.
+	Xattrcreate(*Req)
+
+	// Xattrcommit sets the attribute a Txattrcreate made Fid for, once
+	// its value is complete, and responds with RespondRclunk; the request
+	// is the fid's Tclunk. Fid.Xattr returns the name, flags and value;
+	// an empty value asks for the attribute's removal. The fid is freed
+	// whatever the outcome.
+	Xattrcommit(*Req)
+
+	Readdir(*Req)
+	Fsync(*Req)
+	Lock(*Req)
+	Getlock(*Req)
+	Link(*Req) // Tc.Name in the directory Dfid, a link to Fid
+	Mkdir(*Req)
+	Renameat(*Req) // Tc.Oldname in the directory Fid to Tc.Name in the directory Dfid
+	Unlinkat(*Req)
+}
+
 type StatsOps interface {
 	statsRegister()
 	statsUnregister()
@@ -150,6 +202,7 @@ type Srv struct {
 	Id         string      // Used for debugging and stats
 	Msize      uint32      // Maximum size of the 9P2000 messages supported by the server
 	Dotu       bool        // If true, the server supports the 9P2000.u extension
+	Dotl       bool        // If true, the server supports 9P2000.L; its ops must implement ReqOpsL
 	Debuglevel int         // debug level
 	Upool      ninep.Users // Interface for finding users and groups known to the file server
 	Maxpend    int         // Maximum pending outgoing requests
@@ -166,6 +219,7 @@ type Conn struct {
 	Srv        *Srv
 	Msize      uint32 // maximum size of 9P2000 messages for the connection
 	Dotu       bool   // if true, both the client and the server speak 9P2000.u
+	Dotl       bool   // if true, both the client and the server speak 9P2000.L
 	Id         string // used for debugging and stats
 	Debuglevel int
 
@@ -207,6 +261,32 @@ type Fid struct {
 	Diroffset uint64      // If directory, the next valid read position
 	User      ninep.User  // The Fid's user
 	Aux       interface{} // Can be used by the file server implementation for per-Fid data
+
+	// Set for a fid made by Txattrwalk or Txattrcreate (9P2000.L); srv
+	// serves its reads and writes. Guarded by the Fid's lock.
+	xattr *xattr
+}
+
+// The extended attribute a fid stands for.
+type xattr struct {
+	create  bool   // made by Txattrcreate: written, and set at its clunk
+	name    string // Txattrcreate's
+	flags   uint32 // Txattrcreate's
+	value   []byte // the value read, or the buffer the writes fill
+	written int    // how far the writes have reached in value
+}
+
+// Xattr returns the name, XATTR* flags and value of the extended attribute
+// a Txattrcreate made fid for, as Xattrcommit is to set it. An empty value
+// asks for the attribute's removal. ok is false for any other fid.
+func (fid *Fid) Xattr() (name string, flags uint32, value []byte, ok bool) {
+	fid.Lock()
+	defer fid.Unlock()
+	if fid.xattr == nil || !fid.xattr.create {
+		return "", 0, nil, false
+	}
+
+	return fid.xattr.name, fid.xattr.flags, fid.xattr.value, true
 }
 
 // The Req type represents a 9P2000 request. Each request has a
@@ -220,8 +300,11 @@ type Req struct {
 	Rc     *ninep.Fcall // Outgoing 9P2000 response
 	Fid    *Fid         // The Fid value for all messages that contain fid[4]
 	Afid   *Fid         // The Fid value for the messages that contain afid[4] (Tauth and Tattach)
-	Newfid *Fid         // The Fid value for the messages that contain newfid[4] (Twalk)
+	Newfid *Fid         // The Fid value for the messages that contain newfid[4] (Twalk, Txattrwalk)
+	Dfid   *Fid         // The directory that receives a new name (Trename, Tlink, Trenameat)
 	Conn   *Conn        // Connection that the request belongs to
+
+	xattrValue []byte // what Xattrwalk responded with, until Newfid takes it
 
 	status     reqStatus
 	flushreq   *Req
@@ -236,6 +319,10 @@ type Req struct {
 // interested in. Ops must implement the ReqOps interface.
 func (srv *Srv) Start(ops interface{}) bool {
 	if _, ok := (ops).(ReqOps); !ok {
+		return false
+	}
+
+	if _, ok := (ops).(ReqOpsL); srv.Dotl && !ok {
 		return false
 	}
 
@@ -307,6 +394,21 @@ func (req *Req) Process() {
 		return
 	}
 
+	// 9P2000.L's requests have the types below 100. A 9P2000.L
+	// connection uses Tlopen, Tlcreate, Tgetattr and Tsetattr where the
+	// older dialects use these four.
+	if tc.Type < ninep.Tversion && !conn.Dotl {
+		req.RespondError(errUnknownType)
+		return
+	}
+	if conn.Dotl {
+		switch tc.Type {
+		case ninep.Topen, ninep.Tcreate, ninep.Tstat, ninep.Twstat:
+			req.RespondError(errNotDotl)
+			return
+		}
+	}
+
 	if tc.Fid != ninep.NOFID && tc.Type != ninep.Tattach {
 		srv.Lock()
 		req.Fid = conn.FidGet(tc.Fid)
@@ -317,9 +419,16 @@ func (req *Req) Process() {
 		}
 	}
 
+	if tc.Dfid != ninep.NOFID {
+		if req.Dfid = conn.FidGet(tc.Dfid); req.Dfid == nil {
+			req.RespondError(Eunknownfid)
+			return
+		}
+	}
+
 	switch tc.Type {
 	default:
-		req.RespondError(&ninep.Error{"unknown message type", ninep.EINVAL})
+		req.RespondError(errUnknownType)
 
 	case ninep.Tversion:
 		srv.version(req)
@@ -359,6 +468,63 @@ func (req *Req) Process() {
 
 	case ninep.Twstat:
 		srv.wstat(req)
+
+	case ninep.Tstatfs:
+		srv.statfs(req)
+
+	case ninep.Tlopen:
+		srv.lopen(req)
+
+	case ninep.Tlcreate:
+		srv.lcreate(req)
+
+	case ninep.Tsymlink:
+		srv.symlink(req)
+
+	case ninep.Tmknod:
+		srv.mknod(req)
+
+	case ninep.Trename:
+		srv.rename(req)
+
+	case ninep.Treadlink:
+		srv.readlink(req)
+
+	case ninep.Tgetattr:
+		srv.getattr(req)
+
+	case ninep.Tsetattr:
+		srv.setattr(req)
+
+	case ninep.Txattrwalk:
+		srv.xattrwalk(req)
+
+	case ninep.Txattrcreate:
+		srv.xattrcreate(req)
+
+	case ninep.Treaddir:
+		srv.readdir(req)
+
+	case ninep.Tfsync:
+		srv.fsync(req)
+
+	case ninep.Tlock:
+		srv.lock(req)
+
+	case ninep.Tgetlock:
+		srv.getlock(req)
+
+	case ninep.Tlink:
+		srv.link(req)
+
+	case ninep.Tmkdir:
+		srv.mkdir(req)
+
+	case ninep.Trenameat:
+		srv.renameat(req)
+
+	case ninep.Tunlinkat:
+		srv.unlinkat(req)
 	}
 }
 
@@ -394,11 +560,28 @@ func (req *Req) PostProcess() {
 
 	case ninep.Tremove:
 		srv.removePost(req)
+
+	case ninep.Tlopen:
+		srv.lopenPost(req)
+
+	case ninep.Tlcreate:
+		srv.lcreatePost(req)
+
+	case ninep.Txattrwalk:
+		srv.xattrwalkPost(req)
+
+	case ninep.Txattrcreate:
+		srv.xattrcreatePost(req)
 	}
 
 	if req.Fid != nil {
 		req.Fid.DecRef()
 		req.Fid = nil
+	}
+
+	if req.Dfid != nil {
+		req.Dfid.DecRef()
+		req.Dfid = nil
 	}
 
 	if req.Afid != nil {
