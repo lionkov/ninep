@@ -34,12 +34,14 @@ func (srv *Srv) version(req *Req) {
 		conn.Msize = tc.Msize
 	}
 
+	// A client that asks for 9P2000.L takes 9P2000.u from a server
+	// without it, as the Linux client does.
 	ver := "9P2000"
 	conn.Dotu, conn.Dotl = false, false
 	switch {
 	case tc.Version == "9P2000.L" && srv.Dotl:
 		ver, conn.Dotl = "9P2000.L", true
-	case tc.Version == "9P2000.u" && srv.Dotu:
+	case (tc.Version == "9P2000.u" || tc.Version == "9P2000.L") && srv.Dotu:
 		ver, conn.Dotu = "9P2000.u", true
 	}
 

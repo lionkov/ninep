@@ -167,8 +167,16 @@ func TestDotlNegotiation(t *testing.T) {
 	if !s.Start(ops) {
 		t.Fatal("Start failed")
 	}
+	if v := connectTestClient(t, s).negotiate("9P2000.L"); v != "9P2000.u" {
+		t.Errorf("server without Dotl: negotiated %q, want 9P2000.u", v)
+	}
+
+	s = new(Srv)
+	if !s.Start(ops) {
+		t.Fatal("Start failed")
+	}
 	if v := connectTestClient(t, s).negotiate("9P2000.L"); v != "9P2000" {
-		t.Errorf("server without Dotl: negotiated %q, want 9P2000", v)
+		t.Errorf("server without Dotl or Dotu: negotiated %q, want 9P2000", v)
 	}
 
 	s = new(Srv)
