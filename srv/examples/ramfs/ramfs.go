@@ -130,7 +130,7 @@ func (f *RFile) Wstat(fid *srv.FFid, dir *ninep.Dir) error {
 			return srv.Enouser
 		}
 
-		f.Uidnum = uint32(user.Id())
+		uid = uint32(user.Id())
 	}
 
 	if gid == ninep.NOUID && dir.Gid != "" {
@@ -139,7 +139,17 @@ func (f *RFile) Wstat(fid *srv.FFid, dir *ninep.Dir) error {
 			return srv.Enouser
 		}
 
-		f.Gidnum = uint32(group.Id())
+		gid = uint32(group.Id())
+	}
+
+	if uid != ninep.NOUID {
+		f.Uidnum = uid
+		f.Uid = dir.Uid
+	}
+
+	if gid != ninep.NOUID {
+		f.Gidnum = gid
+		f.Gid = dir.Gid
 	}
 
 	if dir.Mode != 0xFFFFFFFF {
@@ -154,6 +164,14 @@ func (f *RFile) Wstat(fid *srv.FFid, dir *ninep.Dir) error {
 
 	if dir.Length != 0xFFFFFFFFFFFFFFFF {
 		f.trunc(dir.Length)
+	}
+
+	if dir.Atime != 0xFFFFFFFF {
+		f.Atime = dir.Atime
+	}
+
+	if dir.Mtime != 0xFFFFFFFF {
+		f.Mtime = dir.Mtime
 	}
 
 	return nil
@@ -235,6 +253,7 @@ func main() {
 	l = ninep.NewLogger(*logsz)
 	rsrv.srv = srv.NewFileSrv(&root.File)
 	rsrv.srv.Dotu = true
+	rsrv.srv.Dotl = true
 	rsrv.srv.Debuglevel = *debug
 	rsrv.srv.Start(rsrv.srv)
 	rsrv.srv.Id = "ramfs"

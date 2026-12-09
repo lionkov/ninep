@@ -12,8 +12,9 @@ import (
 )
 
 // The FStatOp interface provides a single operation (Stat) that will be
-// called before a file stat is sent back to the client. If implemented,
-// the operation should update the data in the File struct.
+// called before a file stat, or a 9P2000.L Rgetattr, is sent back to the
+// client. If implemented, the operation should update the data in the
+// File struct.
 type FStatOp interface {
 	Stat(fid *FFid) error
 }
@@ -23,6 +24,9 @@ type FStatOp interface {
 // implemented, the operation will be called when Twstat message is received.
 // If not implemented, "permission denied" error will be sent back. If the
 // operation returns an Error, the error is send back to the client.
+// A 9P2000.L Tsetattr, Trename or Trenameat calls it too, with the Dir a
+// 9P2000 client would send to make the same change; a Trenameat names
+// the file, not a fid, and its FFid's Fid is the directory's.
 type FWstatOp interface {
 	Wstat(*FFid, *ninep.Dir) error
 }
@@ -48,6 +52,8 @@ type FWriteOp interface {
 // If not implemented, "permission denied" error will be send back. If successful,
 // the operation should call (*File)Add() to add the created file to the directory.
 // The operation returns the created file, or the error occured while creating it.
+// A 9P2000.L Tlcreate or Tmkdir calls it too, with the 9P2000.u mode
+// of what it asks for.
 type FCreateOp interface {
 	Create(fid *FFid, name string, perm uint32) (*File, error)
 }
@@ -56,7 +62,8 @@ type FCreateOp interface {
 // when the client attempts to create a file in the File implementing the interface.
 // If not implemented, "permission denied" error will be send back.
 // The operation returns nil if successful, or the error that occured while removing
-// the file.
+// the file. A 9P2000.L Tunlinkat calls it too: it names the file, not a
+// fid, and its FFid's Fid is the directory's.
 type FRemoveOp interface {
 	Remove(*FFid) error
 }
@@ -95,6 +102,9 @@ type FFid struct {
 	F    *File
 	Fid  *Fid
 	dirs []*File // used for readdir
+
+	mu      sync.Mutex     // guards dirents
+	dirents []ninep.Dirent // the listing Treaddir took at offset 0
 }
 
 // The Fsrv can be used to create file servers that serve
@@ -108,7 +118,7 @@ var lock sync.Mutex
 var qnext uint64
 var Eexist = &ninep.Error{"file already exists", ninep.EEXIST}
 var Enoent = &ninep.Error{"file not found", ninep.ENOENT}
-var Enotempty = &ninep.Error{"directory not empty", ninep.EPERM}
+var Enotempty = &ninep.Error{"directory not empty", ninep.ENOTEMPTY}
 
 // Creates a file server with root as root directory
 func NewFileSrv(root *File) *Fsrv {
@@ -362,44 +372,63 @@ func mode2Perm(mode uint8) uint32 {
 
 func (*Fsrv) Open(req *Req) {
 	fid := req.Fid.Aux.(*FFid)
-	tc := req.Tc
+	if open(req, req.Tc.Mode) {
+		req.RespondRopen(&fid.F.Qid, 0)
+	}
+}
 
-	if !fid.F.CheckPerm(req.Fid.User, mode2Perm(tc.Mode)) {
+// open reports whether the user may open the fid's file in mode, the
+// 9P2000 open mode, and its FOpenOp, if it has one, opens it. If not, it
+// responds with the error.
+func open(req *Req, mode uint8) bool {
+	fid := req.Fid.Aux.(*FFid)
+	if !fid.F.CheckPerm(req.Fid.User, mode2Perm(mode)) {
 		req.RespondError(Eperm)
-		return
+		return false
 	}
 
 	if op, ok := (fid.F.Ops).(FOpenOp); ok {
-		err := op.Open(fid, tc.Mode)
-		if err != nil {
+		if err := op.Open(fid, mode); err != nil {
 			req.RespondError(err)
-			return
+			return false
 		}
 	}
-	req.RespondRopen(&fid.F.Qid, 0)
+	return true
 }
 
 func (*Fsrv) Create(req *Req) {
 	fid := req.Fid.Aux.(*FFid)
 	tc := req.Tc
+	if f := create(req, tc.Name, tc.Perm); f != nil {
+		fid.F = f
+		req.RespondRcreate(&f.Qid, 0)
+	}
+}
 
+// create makes name, with the 9P2000.u mode perm, in the fid's directory
+// through the directory's FCreateOp, if the user may write the
+// directory. It returns the new file, or responds with the error and
+// returns nil.
+func create(req *Req, name string, perm uint32) *File {
+	fid := req.Fid.Aux.(*FFid)
 	dir := fid.F
 	if !dir.CheckPerm(req.Fid.User, ninep.DMWRITE) {
 		req.RespondError(Eperm)
-		return
+		return nil
 	}
 
-	if cop, ok := (dir.Ops).(FCreateOp); ok {
-		f, err := cop.Create(fid, tc.Name, tc.Perm)
-		if err != nil {
-			req.RespondError(err)
-		} else {
-			fid.F = f
-			req.RespondRcreate(&fid.F.Qid, 0)
-		}
-	} else {
+	cop, ok := (dir.Ops).(FCreateOp)
+	if !ok {
 		req.RespondError(Eperm)
+		return nil
 	}
+
+	f, err := cop.Create(fid, name, perm)
+	if err != nil {
+		req.RespondError(err)
+		return nil
+	}
+	return f
 }
 
 func (*Fsrv) Read(req *Req) {
@@ -501,28 +530,37 @@ func (*Fsrv) Clunk(req *Req) {
 }
 
 func (*Fsrv) Remove(req *Req) {
-	fid := req.Fid.Aux.(*FFid)
+	if remove(req, req.Fid.Aux.(*FFid)) {
+		req.RespondRremove()
+	}
+}
+
+// remove removes the file of fid, unless it is a directory that is not
+// empty, through its FRemoveOp. It reports whether it did, and if not it
+// responds with the error.
+func remove(req *Req, fid *FFid) bool {
 	f := fid.F
 	f.Lock()
 	if f.cfirst != nil {
 		f.Unlock()
 		req.RespondError(Enotempty)
-		return
+		return false
 	}
 	f.Unlock()
 
-	if rop, ok := (f.Ops).(FRemoveOp); ok {
-		err := rop.Remove(fid)
-		if err != nil {
-			req.RespondError(err)
-		} else {
-			f.Remove()
-			req.RespondRremove()
-		}
-	} else {
+	rop, ok := (f.Ops).(FRemoveOp)
+	if !ok {
 		log.Println("remove not implemented")
 		req.RespondError(Eperm)
+		return false
 	}
+
+	if err := rop.Remove(fid); err != nil {
+		req.RespondError(err)
+		return false
+	}
+	f.Remove()
+	return true
 }
 
 func (*Fsrv) Stat(req *Req) {
@@ -542,20 +580,25 @@ func (*Fsrv) Stat(req *Req) {
 }
 
 func (*Fsrv) Wstat(req *Req) {
-	tc := req.Tc
-	fid := req.Fid.Aux.(*FFid)
-	f := fid.F
-
-	if wop, ok := (f.Ops).(FWstatOp); ok {
-		err := wop.Wstat(fid, &tc.Dir)
-		if err != nil {
-			req.RespondError(err)
-		} else {
-			req.RespondRwstat()
-		}
-	} else {
-		req.RespondError(Eperm)
+	if wstat(req, req.Fid.Aux.(*FFid), &req.Tc.Dir) {
+		req.RespondRwstat()
 	}
+}
+
+// wstat changes what dir asks of the file of fid through its FWstatOp,
+// and reports whether it did; if not, it responds with the error.
+func wstat(req *Req, fid *FFid, dir *ninep.Dir) bool {
+	wop, ok := (fid.F.Ops).(FWstatOp)
+	if !ok {
+		req.RespondError(Eperm)
+		return false
+	}
+
+	if err := wop.Wstat(fid, dir); err != nil {
+		req.RespondError(err)
+		return false
+	}
+	return true
 }
 
 func (*Fsrv) Flush(req *Req) {

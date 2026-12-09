@@ -77,6 +77,7 @@ func main() {
 
 	s = srv.NewFileSrv(root)
 	s.Dotu = true
+	s.Dotl = true
 
 	if *debug {
 		s.Debuglevel = 1
