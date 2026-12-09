@@ -3,25 +3,6 @@
 Defects known in ninep and not yet fixed. Remove an entry in the commit
 that fixes it.
 
-## Protocol (package ninep)
-
-### A malformed message makes the decoder panic
-
-`Unpack` (`unpack.go`) and `gstat` (`p9.go`) read fields with `gint*`
-and `gstr`, which do not check the buffer's length. A Twalk that
-declares two names and carries one, or an Rwalk that declares three qids
-and carries none, panics with a slice-bounds error. The server calls
-`Unpack` in `Conn.recv` with no recover, so one packet from a client
-stops the server process; a server can stop a client the same way.
-
-### A truncated Twstat is accepted
-
-`Unpack` discards the error `gstat` returns for Twstat, and accepts a stat
-whose strings run past its end. The fields that follow keep their zero
-values instead of the "no change" values (all ones): a 9P2000.u Twstat
-whose muid overruns arrives with `Uidnum` and `Gidnum` 0, which
-`srv/ufs` passes to chown.
-
 ## Server (package srv)
 
 ### Tversion is required once per server, not once per connection

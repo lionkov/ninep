@@ -7,6 +7,7 @@
 package ninep
 
 import (
+	"encoding/binary"
 	"fmt"
 )
 
@@ -205,173 +206,112 @@ type Group interface {
 	Members() []User // list of members that belong to the group (can return nil)
 }
 
-// minimum size of a 9P2000 message for a type
-var minFcsize = [...]uint32{
-	6,  /* Tversion msize[4] version[s] */
-	6,  /* Rversion msize[4] version[s] */
-	8,  /* Tauth fid[4] uname[s] aname[s] */
-	13, /* Rauth aqid[13] */
-	12, /* Tattach fid[4] afid[4] uname[s] aname[s] */
-	13, /* Rattach qid[13] */
-	0,  /* Terror */
-	2,  /* Rerror ename[s] (ecode[4]) */
-	2,  /* Tflush oldtag[2] */
-	0,  /* Rflush */
-	10, /* Twalk fid[4] newfid[4] nwname[2] */
-	2,  /* Rwalk nwqid[2] */
-	5,  /* Topen fid[4] mode[1] */
-	17, /* Ropen qid[13] iounit[4] */
-	11, /* Tcreate fid[4] name[s] perm[4] mode[1] */
-	17, /* Rcreate qid[13] iounit[4] */
-	16, /* Tread fid[4] offset[8] count[4] */
-	4,  /* Rread count[4] */
-	16, /* Twrite fid[4] offset[8] count[4] */
-	4,  /* Rwrite count[4] */
-	4,  /* Tclunk fid[4] */
-	0,  /* Rclunk */
-	4,  /* Tremove fid[4] */
-	0,  /* Rremove */
-	4,  /* Tstat fid[4] */
-	4,  /* Rstat stat[n] */
-	8,  /* Twstat fid[4] stat[n] */
-	0,  /* Rwstat */
-	20, /* Tbread fileid[8] offset[8] count[4] */
-	4,  /* Rbread count[4] */
-	20, /* Tbwrite fileid[8] offset[8] count[4] */
-	4,  /* Rbwrite count[4] */
-	16, /* Tbtrunc fileid[8] offset[8] */
-	0,  /* Rbtrunc */
+// Gint32 decodes the little-endian 32-bit integer at the start of buf,
+// which must hold at least four bytes, and returns it with the rest of
+// buf.
+func Gint32(buf []byte) (uint32, []byte) {
+	return binary.LittleEndian.Uint32(buf), buf[4:]
 }
 
-// minimum size of a 9P2000.u message for a type
-var minFcusize = [...]uint32{
-	6,  /* Tversion msize[4] version[s] */
-	6,  /* Rversion msize[4] version[s] */
-	12, /* Tauth fid[4] uname[s] aname[s] */
-	13, /* Rauth aqid[13] */
-	16, /* Tattach fid[4] afid[4] uname[s] aname[s] */
-	13, /* Rattach qid[13] */
-	0,  /* Terror */
-	6,  /* Rerror ename[s] (ecode[4]) */
-	2,  /* Tflush oldtag[2] */
-	0,  /* Rflush */
-	10, /* Twalk fid[4] newfid[4] nwname[2] */
-	2,  /* Rwalk nwqid[2] */
-	5,  /* Topen fid[4] mode[1] */
-	17, /* Ropen qid[13] iounit[4] */
-	13, /* Tcreate fid[4] name[s] perm[4] mode[1] */
-	17, /* Rcreate qid[13] iounit[4] */
-	16, /* Tread fid[4] offset[8] count[4] */
-	4,  /* Rread count[4] */
-	16, /* Twrite fid[4] offset[8] count[4] */
-	4,  /* Rwrite count[4] */
-	4,  /* Tclunk fid[4] */
-	0,  /* Rclunk */
-	4,  /* Tremove fid[4] */
-	0,  /* Rremove */
-	4,  /* Tstat fid[4] */
-	4,  /* Rstat stat[n] */
-	8,  /* Twstat fid[4] stat[n] */
-	0,  /* Rwstat */
-	20, /* Tbread fileid[8] offset[8] count[4] */
-	4,  /* Rbread count[4] */
-	20, /* Tbwrite fileid[8] offset[8] count[4] */
-	4,  /* Rbwrite count[4] */
-	16, /* Tbtrunc fileid[8] offset[8] */
-	0,  /* Rbtrunc */
+// A decoder reads the fields of a 9P message in order. A read that would
+// run past the end of buf marks the decoder failed and returns a zero
+// value, and so does every read after it, so a caller reads all of a
+// message's fields and checks failed once, at the end.
+type decoder struct {
+	buf    []byte
+	failed bool
 }
 
-func gint8(buf []byte) (uint8, []byte) { return buf[0], buf[1:] }
-
-func gint16(buf []byte) (uint16, []byte) {
-	return uint16(buf[0]) | (uint16(buf[1]) << 8), buf[2:]
-}
-
-func gint32(buf []byte) (uint32, []byte) {
-	return uint32(buf[0]) | (uint32(buf[1]) << 8) | (uint32(buf[2]) << 16) |
-			(uint32(buf[3]) << 24),
-		buf[4:]
-}
-
-func Gint32(buf []byte) (uint32, []byte) { return gint32(buf) }
-
-func gint64(buf []byte) (uint64, []byte) {
-	return uint64(buf[0]) | (uint64(buf[1]) << 8) | (uint64(buf[2]) << 16) |
-			(uint64(buf[3]) << 24) | (uint64(buf[4]) << 32) | (uint64(buf[5]) << 40) |
-			(uint64(buf[6]) << 48) | (uint64(buf[7]) << 56),
-		buf[8:]
-}
-
-func gstr(buf []byte) (string, []byte) {
-	var n uint16
-
-	if buf == nil {
-		return "", nil
+// next returns the next n bytes of the message, or nil if fewer remain.
+func (d *decoder) next(n int) []byte {
+	if d.failed || n < 0 || n > len(d.buf) {
+		d.fail()
+		return nil
 	}
 
-	n, buf = gint16(buf)
-	if int(n) > len(buf) {
-		return "", nil
-	}
-
-	return string(buf[0:n]), buf[n:]
+	b := d.buf[:n]
+	d.buf = d.buf[n:]
+	return b
 }
 
-func gqid(buf []byte, qid *Qid) []byte {
-	qid.Type, buf = gint8(buf)
-	qid.Version, buf = gint32(buf)
-	qid.Path, buf = gint64(buf)
-
-	return buf
+func (d *decoder) fail() {
+	d.failed = true
+	d.buf = nil
 }
 
-func gstat(buf []byte, d *Dir, dotu bool) ([]byte, error) {
-	sz := len(buf)
-	d.Size, buf = gint16(buf)
-	d.Type, buf = gint16(buf)
-	d.Dev, buf = gint32(buf)
-	buf = gqid(buf, &d.Qid)
-	d.Mode, buf = gint32(buf)
-	d.Atime, buf = gint32(buf)
-	d.Mtime, buf = gint32(buf)
-	d.Length, buf = gint64(buf)
-	d.Name, buf = gstr(buf)
-	if buf == nil {
-		s := fmt.Sprintf("Buffer too short for basic 9p: need %d, have %d",
-			49, sz)
-		return nil, &Error{s, EINVAL}
+func (d *decoder) u8() uint8 {
+	if b := d.next(1); b != nil {
+		return b[0]
 	}
+	return 0
+}
 
-	d.Uid, buf = gstr(buf)
-	if buf == nil {
-		return nil, &Error{"d.Uid failed", EINVAL}
+func (d *decoder) u16() uint16 {
+	if b := d.next(2); b != nil {
+		return binary.LittleEndian.Uint16(b)
 	}
-	d.Gid, buf = gstr(buf)
-	if buf == nil {
-		return nil, &Error{"d.Gid failed", EINVAL}
-	}
+	return 0
+}
 
-	d.Muid, buf = gstr(buf)
-	if buf == nil {
-		return nil, &Error{"d.Muid failed", EINVAL}
+func (d *decoder) u32() uint32 {
+	if b := d.next(4); b != nil {
+		return binary.LittleEndian.Uint32(b)
 	}
+	return 0
+}
 
+func (d *decoder) u64() uint64 {
+	if b := d.next(8); b != nil {
+		return binary.LittleEndian.Uint64(b)
+	}
+	return 0
+}
+
+func (d *decoder) str() string {
+	return string(d.next(int(d.u16())))
+}
+
+// count reads a two-byte element count for elements of at least min bytes
+// each. A count the rest of the message cannot hold fails the decoder and
+// reads as zero, so nothing is allocated for it.
+func (d *decoder) count(min int) int {
+	n := int(d.u16())
+	if n*min > len(d.buf) {
+		d.fail()
+		return 0
+	}
+	return n
+}
+
+func (d *decoder) qid(qid *Qid) {
+	qid.Type = d.u8()
+	qid.Version = d.u32()
+	qid.Path = d.u64()
+}
+
+func (d *decoder) stat(st *Dir, dotu bool) {
+	st.Size = d.u16()
+	st.Type = d.u16()
+	st.Dev = d.u32()
+	d.qid(&st.Qid)
+	st.Mode = d.u32()
+	st.Atime = d.u32()
+	st.Mtime = d.u32()
+	st.Length = d.u64()
+	st.Name = d.str()
+	st.Uid = d.str()
+	st.Gid = d.str()
+	st.Muid = d.str()
 	if dotu {
-		d.Ext, buf = gstr(buf)
-		if buf == nil {
-			return nil, &Error{"d.Ext failed", EINVAL}
-		}
-
-		d.Uidnum, buf = gint32(buf)
-		d.Gidnum, buf = gint32(buf)
-		d.Muidnum, buf = gint32(buf)
+		st.Ext = d.str()
+		st.Uidnum = d.u32()
+		st.Gidnum = d.u32()
+		st.Muidnum = d.u32()
 	} else {
-		d.Uidnum = NOUID
-		d.Gidnum = NOUID
-		d.Muidnum = NOUID
+		st.Uidnum = NOUID
+		st.Gidnum = NOUID
+		st.Muidnum = NOUID
 	}
-
-	return buf, nil
 }
 
 func pint8(val uint8, buf []byte) []byte {
@@ -466,27 +406,15 @@ func PackDir(d *Dir, dotu bool) []byte {
 // Returns an error if the conversion is impossible, otherwise
 // a pointer to a Stat value.
 func UnpackDir(buf []byte, dotu bool) (d *Dir, b []byte, amt int, err error) {
-	sz := 2 + 2 + 4 + 13 + 4 + /* size[2] type[2] dev[4] qid[13] mode[4] */
-		4 + 4 + 8 + /* atime[4] mtime[4] length[8] */
-		2 + 2 + 2 + 2 /* name[s] uid[s] gid[s] muid[s] */
-
-	if dotu {
-		sz += 2 + 4 + 4 + 4 /* extension[s] n_uid[4] n_gid[4] n_muid[4] */
-	}
-
-	if len(buf) < sz {
-		s := fmt.Sprintf("short buffer: Need %d and have %v", sz, len(buf))
+	dec := decoder{buf: buf}
+	d = new(Dir)
+	dec.stat(d, dotu)
+	if dec.failed {
+		s := fmt.Sprintf("short buffer: %d bytes do not hold a stat", len(buf))
 		return nil, nil, 0, &Error{s, EINVAL}
 	}
 
-	d = new(Dir)
-	b, err = gstat(buf, d, dotu)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-
-	return d, b, len(buf) - len(b), nil
-
+	return d, dec.buf, len(buf) - len(dec.buf), nil
 }
 
 // ChangeMode returns true if Dir contains a mode change value. This should be used in
