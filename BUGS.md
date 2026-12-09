@@ -34,6 +34,15 @@ effects happen, although the client was told the request was cancelled.
 error becomes EIO, even one that wraps a `syscall.Errno`, such as the
 `*os.PathError` that the `os` package returns.
 
+### Every connection allocates eight times the server's msize
+
+`Conn.recv` allocates a buffer of `8 * Msize` before the client has
+negotiated anything; at the default msize that is 8 MiB per connection,
+whatever msize the client then asks for. A client can hold that much
+server memory per connection it opens, and short connections are slow:
+`TestAttach` in `clnt`, which mounts 1024 times, takes about 80 seconds.
+`Clnt.recv` sizes its buffer the same way.
+
 ## File tree server (srv.Fsrv)
 
 ### Walk never checks execute permission on directories
