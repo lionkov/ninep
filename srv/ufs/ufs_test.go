@@ -220,3 +220,32 @@ func TestRenameMovesFids(t *testing.T) {
 		t.Errorf("walk from another fid of the renamed directory: %v", err)
 	}
 }
+
+// An open file can be written and read after it is removed: the server
+// uses the open file, not its path.
+func TestRemovedOpenFile(t *testing.T) {
+	_, root := testTree(t)
+	c, user := connect(t, root)
+	rootfid := attach(t, c, user, "")
+
+	fid, gone := c.FidAlloc(), c.FidAlloc()
+	for _, f := range []*clnt.Fid{fid, gone} {
+		if _, err := c.Walk(rootfid, f, []string{"file"}); err != nil {
+			t.Fatalf("Walk: %v", err)
+		}
+	}
+	if err := c.Open(fid, ninep.ORDWR); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := c.Remove(gone); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	data := []byte("still here")
+	if n, err := c.Write(fid, data, 0); err != nil || n != len(data) {
+		t.Fatalf("write after the remove: %d, %v", n, err)
+	}
+	if b, err := c.Read(fid, 0, uint32(len(data))); err != nil || string(b) != string(data) {
+		t.Errorf("read after the remove: %q, %v; want %q", b, err, data)
+	}
+}

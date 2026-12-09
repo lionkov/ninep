@@ -529,19 +529,16 @@ func (u *Ufs) Read(req *srv.Req) {
 	fid := req.Fid.Aux.(*Fid)
 	tc := req.Tc
 	rc := req.Rc
-	err := fid.stat()
-	if err != nil {
-		req.RespondError(err)
-		return
-	}
-
 	if err := ninep.InitRread(rc, tc.Count); err != nil {
 		req.RespondError(err)
 		return
 	}
+
+	// The open file is read, not the path, which a remove or a rename
+	// may have taken away.
 	var count int
 	var e error
-	if fid.st.IsDir() {
+	if req.Fid.Type&ninep.QTDIR != 0 {
 		dir, _ := fid.paths()
 		if tc.Offset == 0 {
 			var e error
@@ -630,12 +627,6 @@ func (u *Ufs) Read(req *srv.Req) {
 func (*Ufs) Write(req *srv.Req) {
 	fid := req.Fid.Aux.(*Fid)
 	tc := req.Tc
-	err := fid.stat()
-	if err != nil {
-		req.RespondError(err)
-		return
-	}
-
 	n, e := fid.file.WriteAt(tc.Data, int64(tc.Offset))
 	if e != nil {
 		req.RespondError(toError(e))
