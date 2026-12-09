@@ -276,9 +276,11 @@ func (srv *Srv) open(req *Req) {
 	(req.Conn.Srv.ops).(ReqOps).Open(req)
 }
 
+// An Ropen opens the fid. A refused Topen leaves it as it was: open, if
+// the Topen was refused because it was.
 func (srv *Srv) openPost(req *Req) {
-	if req.Fid != nil {
-		req.Fid.opened = req.Rc != nil && req.Rc.Type == ninep.Ropen
+	if req.Fid != nil && req.Rc != nil && req.Rc.Type == ninep.Ropen && !req.flushed() {
+		req.Fid.opened = true
 	}
 }
 

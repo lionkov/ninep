@@ -413,6 +413,40 @@ func TestRespondErrorWrappedErrno(t *testing.T) {
 	}
 }
 
+// openOps is testOps with an Open and a Read that succeed.
+type openOps struct{ *testOps }
+
+func (openOps) Open(req *Req) { req.RespondRopen(&ninep.Qid{}, 0) }
+func (openOps) Read(req *Req) { req.RespondRread(nil) }
+
+// A Topen refused because the fid is open leaves the fid open.
+func TestRefusedOpenKeepsFidOpen(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	ops := openOps{newTestOps()}
+	c := startTestServer(t, ops)
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, false)
+	})
+	waitReq(t, ops.attached, "Tattach").RespondRattach(&ninep.Qid{})
+	c.recv()
+
+	for _, want := range []uint8{ninep.Ropen, ninep.Rerror} {
+		c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTopen(fc, 1, ninep.OREAD) })
+		if rc := c.recv(); rc.Type != want {
+			t.Fatalf("got %v, want type %d", rc, want)
+		}
+	}
+
+	c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTread(fc, 1, 0, 10) })
+	if rc := c.recv(); rc.Type != ninep.Rread {
+		t.Errorf("read after a refused second open: got %v, want Rread", rc)
+	}
+}
+
 // The ename of an Rerror must be the error's text alone. The errno is a
 // separate field; appending it to the text made clients report it twice.
 func TestRerrorEname(t *testing.T) {
