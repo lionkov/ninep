@@ -5,7 +5,6 @@
 package ufs
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,31 +17,63 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/lionkov/ninep"
 	"github.com/lionkov/ninep/srv"
+	"golang.org/x/sys/unix"
 )
 
 type Fid struct {
-	// mu guards path and root, which a rename of the file, or of a
-	// directory above it, changes while other requests use the fid.
-	mu   sync.Mutex
-	path string
-	root string // the attached tree's root: ".." does not leave it
+	// mu guards path, root and file. A rename of the file, or of a
+	// directory above it, changes path and root while other requests
+	// use the fid.
+	mu        sync.Mutex
+	path      string
+	root      string   // the attached tree's root: ".." does not leave it
+	file      *os.File // the open file, once the fid is opened
+	appending bool     // file was opened O_APPEND: every write goes to its end
 
-	file       *os.File
-	dirs       []os.FileInfo
+	// dirMu guards the listings of the open directory that a 9P2000
+	// read and a 9P2000.L Treaddir take at offset 0 and go on reading.
+	dirMu      sync.Mutex
 	diroffset  uint64
 	direntends []int
 	dirents    []byte
-	st         os.FileInfo
+	entries    []ninep.Dirent
 }
 
+// Ufs serves the host's files below Root. Every client acts as the
+// server's own user (BUGS.md).
+//
+// A client's file owners, groups, modes and device numbers are kept by
+// one of two models. Under the mapped model, the default, they are kept
+// beside each file in extended attributes, as QEMU's
+// security_model=mapped-xattr keeps them: user.virtfs.uid, .gid and
+// .mode, of four bytes each, and .rdev, of eight, all little-endian. The
+// files themselves are the server's, made 0600, or 0700 for a directory,
+// whatever mode the client asks for. A file that has none of the
+// attributes reads as owned by 0:0, with its own mode and device number,
+// so that a tree the server's user owns reads as root's. A device node,
+// fifo or socket a client makes is a regular file whose attributes give
+// its type, and a symlink it makes is a regular file that holds its
+// target; a symlink already in the tree stays one, reads as 0:0, and
+// cannot be chowned, since Linux keeps user.* attributes off symlinks. A
+// client can neither read, write nor list the user.virtfs.* attributes.
+//
+// The mapped model covers every dialect. A 9P2000 or 9P2000.u Tcreate
+// records the attaching user's uid, the user's primary group and the
+// mode asked for; a Twstat of the mode, owner or group changes the
+// attributes; and a Tstat reports them. A client can make files only on
+// a filesystem that supports user extended attributes.
 type Ufs struct {
 	srv.Srv
 	Root string
+
+	// Passthrough makes a file's owner, group, mode and device number
+	// the host file's own, which a client changes only as far as the
+	// server's privileges allow. Set it before the first connection.
+	Passthrough bool
 
 	// Every live Fid, so that a rename can move the paths of those it
 	// affects. A Fid's own lock nests inside fidsMu.
@@ -52,38 +83,6 @@ type Ufs struct {
 
 var root = flag.String("root", "/", "root filesystem")
 var Enoent = &ninep.Error{"file not found", ninep.ENOENT}
-
-// toError makes err a *ninep.Error whose errno is the Linux number of the
-// syscall.Errno err wraps, or EIO if it wraps none.
-func toError(err error) *ninep.Error {
-	ecode := uint32(ninep.EIO)
-	var e syscall.Errno
-	if errors.As(err, &e) {
-		ecode = ninep.LinuxErrno(e)
-	}
-
-	return &ninep.Error{err.Error(), ecode}
-}
-
-// IsBlock reports if the file is a block device
-func isBlock(d os.FileInfo) bool {
-	sysif := d.Sys()
-	if sysif == nil {
-		return false
-	}
-	stat := sysif.(*syscall.Stat_t)
-	return (stat.Mode & syscall.S_IFMT) == syscall.S_IFBLK
-}
-
-// IsChar reports if the file is a character device
-func isChar(d os.FileInfo) bool {
-	sysif := d.Sys()
-	if sysif == nil {
-		return false
-	}
-	stat := sysif.(*syscall.Stat_t)
-	return (stat.Mode & syscall.S_IFMT) == syscall.S_IFCHR
-}
 
 // paths returns the fid's path and the root of its tree.
 func (fid *Fid) paths() (p, root string) {
@@ -95,6 +94,29 @@ func (fid *Fid) paths() (p, root string) {
 func (fid *Fid) setPath(p string) {
 	fid.mu.Lock()
 	fid.path = p
+	fid.mu.Unlock()
+}
+
+// node returns what names the fid's file to the host.
+func (fid *Fid) node() node {
+	fid.mu.Lock()
+	defer fid.mu.Unlock()
+	return node{path: fid.path, file: fid.file}
+}
+
+// handle returns the fid's open file, if it has one, and whether every
+// write goes to the file's end.
+func (fid *Fid) handle() (f *os.File, appending bool) {
+	fid.mu.Lock()
+	defer fid.mu.Unlock()
+	return fid.file, fid.appending
+}
+
+// opened makes the fid stand for the file at p, open as f, which is nil
+// for a file Tcreate made without opening it.
+func (fid *Fid) opened(p string, f *os.File, appending bool) {
+	fid.mu.Lock()
+	fid.path, fid.file, fid.appending = p, f, appending
 	fid.mu.Unlock()
 }
 
@@ -112,8 +134,8 @@ func (u *Ufs) addFid(fid *Fid) {
 func (u *Ufs) rename(from, to string) error {
 	u.fidsMu.Lock()
 	defer u.fidsMu.Unlock()
-	if err := syscall.Rename(from, to); err != nil {
-		return err
+	if err := unix.Rename(from, to); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 
 	for fid := range u.fids {
@@ -137,16 +159,95 @@ func moved(p, from, to string) string {
 	}
 }
 
-func (fid *Fid) stat() *ninep.Error {
-	var err error
+// stat returns the attributes of n as the client sees them.
+func (u *Ufs) stat(n node) (*stat, error) {
+	st, err := n.hostStat()
+	if err == nil && !u.Passthrough {
+		err = mapStat(n, st)
+	}
+	return st, err
+}
 
-	p, _ := fid.paths()
-	fid.st, err = os.Lstat(p)
+// qid returns the qid of n. Of the mapped model it needs only a regular
+// file's mode, which says whether the file is a symlink.
+func (u *Ufs) qid(n node) (*ninep.Qid, error) {
+	st, err := n.hostStat()
+	if err == nil && !u.Passthrough && st.hostTyp() == unix.S_IFREG {
+		err = mapMode(n, st)
+	}
 	if err != nil {
-		return toError(err)
+		return nil, err
+	}
+	return st.qid(), nil
+}
+
+// chown gives n the owner uid and the group gid, either of which may be
+// ninep.NOUID to leave it as it is.
+func (u *Ufs) chown(n node, uid, gid uint32) error {
+	if !u.Passthrough {
+		if uid != ninep.NOUID {
+			if err := setMapped(n, mappedUid, 4, uint64(uid)); err != nil {
+				return err
+			}
+		}
+		if gid != ninep.NOUID {
+			return setMapped(n, mappedGid, 4, uint64(gid))
+		}
+		return nil
 	}
 
+	// NOUID is -1 to chown(2).
+	var err error
+	if n.file != nil {
+		err = unix.Fchown(int(n.file.Fd()), int(int32(uid)), int(int32(gid)))
+	} else {
+		err = unix.Lchown(n.path, int(int32(uid)), int(int32(gid)))
+	}
+	if err != nil {
+		return &os.PathError{Op: "chown", Path: n.path, Err: err}
+	}
 	return nil
+}
+
+// chmod sets the permissions of n, the 07777 bits of mode. Under the
+// mapped model the file keeps its type. A host symlink's permissions
+// cannot be set: chmod(2) would set its target's.
+func (u *Ufs) chmod(n node, mode uint32) error {
+	st, err := u.stat(n)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case !u.Passthrough:
+		return setMapped(n, mappedMode, 4, uint64(st.typ()|mode&07777))
+	case st.hostTyp() == unix.S_IFLNK:
+		return &os.PathError{Op: "chmod", Path: n.path, Err: unix.EOPNOTSUPP}
+	default:
+		return hostChmod(n, mode&07777)
+	}
+}
+
+// utimes sets the access and modification times of the file at p, either
+// of which may be omitTime to leave it as it is or nowTime to make it the
+// present. A symlink's own times are set, not its target's.
+func utimes(p string, atime, mtime unix.Timespec) error {
+	ts := []unix.Timespec{atime, mtime}
+	if err := unix.UtimesNanoAt(unix.AT_FDCWD, p, ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return &os.PathError{Op: "utimes", Path: p, Err: err}
+	}
+	return nil
+}
+
+var (
+	omitTime = unix.Timespec{Nsec: utimeOmit}
+	nowTime  = unix.Timespec{Nsec: utimeNow}
+)
+
+// hostTime returns sec and nsec as the host's timespec, or ERANGE if it
+// cannot hold them.
+func hostTime(sec, nsec int64) (unix.Timespec, error) {
+	return unix.TimeToTimespec(time.Unix(sec, nsec))
 }
 
 func omode2uflags(mode uint8) int {
@@ -176,150 +277,10 @@ func omode2uflags(mode uint8) int {
 	return ret
 }
 
-func dir2Qid(d os.FileInfo) *ninep.Qid {
-	var qid ninep.Qid
-	sysif := d.Sys()
-	if sysif == nil {
-		return nil
-	}
-	stat := sysif.(*syscall.Stat_t)
-
-	qid.Path = stat.Ino
-	qid.Version = uint32(d.ModTime().UnixNano() / 1000000)
-	qid.Type = dir2QidType(d)
-
-	return &qid
-}
-
-func dir2QidType(d os.FileInfo) uint8 {
-	ret := uint8(0)
-	if d.IsDir() {
-		ret |= ninep.QTDIR
-	}
-
-	if d.Mode()&os.ModeSymlink != 0 {
-		ret |= ninep.QTSYMLINK
-	}
-
-	return ret
-}
-
-func dir2Npmode(d os.FileInfo, dotu bool) uint32 {
-	ret := uint32(d.Mode() & 0777)
-	if d.IsDir() {
-		ret |= ninep.DMDIR
-	}
-
-	if dotu {
-		mode := d.Mode()
-		if mode&os.ModeSymlink != 0 {
-			ret |= ninep.DMSYMLINK
-		}
-
-		if mode&os.ModeSocket != 0 {
-			ret |= ninep.DMSOCKET
-		}
-
-		if mode&os.ModeNamedPipe != 0 {
-			ret |= ninep.DMNAMEDPIPE
-		}
-
-		if mode&os.ModeDevice != 0 {
-			ret |= ninep.DMDEVICE
-		}
-
-		if mode&os.ModeSetuid != 0 {
-			ret |= ninep.DMSETUID
-		}
-
-		if mode&os.ModeSetgid != 0 {
-			ret |= ninep.DMSETGID
-		}
-	}
-
-	return ret
-}
-
 // Dir is an instantiation of the ninep.Dir structure
 // that can act as a receiver for local methods.
 type Dir struct {
 	ninep.Dir
-}
-
-func dir2Dir(s string, d os.FileInfo, dotu bool, upool ninep.Users) (*ninep.Dir, error) {
-	sysif := d.Sys()
-	if sysif == nil {
-		return nil, &os.PathError{"dir2Dir", s, nil}
-	}
-	var sysMode *syscall.Stat_t
-	switch t := sysif.(type) {
-	case *syscall.Stat_t:
-		sysMode = t
-	default:
-		return nil, &os.PathError{"dir2Dir: sysif has wrong type", s, nil}
-	}
-
-	dir := new(Dir)
-	dir.Qid = *dir2Qid(d)
-	dir.Mode = dir2Npmode(d, dotu)
-	dir.Atime = uint32(atime(sysMode).Unix())
-	dir.Mtime = uint32(d.ModTime().Unix())
-	dir.Length = uint64(d.Size())
-	dir.Name = s[strings.LastIndex(s, "/")+1:]
-
-	if dotu {
-		dir.dotu(s, d, upool, sysMode)
-		return &dir.Dir, nil
-	}
-
-	unixUid := int(sysMode.Uid)
-	unixGid := int(sysMode.Gid)
-	dir.Uid = strconv.Itoa(unixUid)
-	dir.Gid = strconv.Itoa(unixGid)
-	dir.Muid = "none"
-
-	// BUG(akumar): LookupId will never find names for
-	// groups, as it only operates on user ids.
-	u, err := user.LookupId(dir.Uid)
-	if err == nil {
-		dir.Uid = u.Username
-	}
-	g, err := user.LookupId(dir.Gid)
-	if err == nil {
-		dir.Gid = g.Username
-	}
-
-	return &dir.Dir, nil
-}
-
-func (dir *Dir) dotu(path string, d os.FileInfo, upool ninep.Users, sysMode *syscall.Stat_t) {
-	u := upool.Uid2User(int(sysMode.Uid))
-	g := upool.Gid2Group(int(sysMode.Gid))
-	dir.Uid = u.Name()
-	if dir.Uid == "" {
-		dir.Uid = "none"
-	}
-
-	dir.Gid = g.Name()
-	if dir.Gid == "" {
-		dir.Gid = "none"
-	}
-	dir.Muid = "none"
-	dir.Ext = ""
-	dir.Uidnum = uint32(u.Id())
-	dir.Gidnum = uint32(g.Id())
-	dir.Muidnum = ninep.NOUID
-	if d.Mode()&os.ModeSymlink != 0 {
-		var err error
-		dir.Ext, err = os.Readlink(path)
-		if err != nil {
-			dir.Ext = ""
-		}
-	} else if isBlock(d) {
-		dir.Ext = fmt.Sprintf("b %d %d", sysMode.Rdev>>24, sysMode.Rdev&0xFFFFFF)
-	} else if isChar(d) {
-		dir.Ext = fmt.Sprintf("c %d %d", sysMode.Rdev>>24, sysMode.Rdev&0xFFFFFF)
-	}
 }
 
 func (*Ufs) ConnOpened(conn *srv.Conn) {
@@ -335,18 +296,16 @@ func (*Ufs) ConnClosed(conn *srv.Conn) {
 }
 
 func (u *Ufs) FidDestroy(sfid *srv.Fid) {
-	var fid *Fid
-
-	if sfid.Aux == nil {
+	fid, ok := sfid.Aux.(*Fid)
+	if !ok {
 		return
 	}
 
-	fid = sfid.Aux.(*Fid)
 	u.fidsMu.Lock()
 	delete(u.fids, fid)
 	u.fidsMu.Unlock()
-	if fid.file != nil {
-		fid.file.Close()
+	if f, _ := fid.handle(); f != nil {
+		f.Close()
 	}
 }
 
@@ -356,25 +315,20 @@ func (u *Ufs) Attach(req *srv.Req) {
 		return
 	}
 
-	tc := req.Tc
-	fid := new(Fid)
-
 	// You can think of the ufs.Root as a 'chroot' of a sort.
 	// client attaches are not allowed to go outside the
 	// directory represented by ufs.Root. Joining aname to "/" first
 	// removes the ".." elements that would climb above it.
-	fid.path = path.Join(u.Root, path.Join("/", tc.Aname))
-	fid.root = fid.path
-	u.addFid(fid)
-
-	req.Fid.Aux = fid
-	err := fid.stat()
+	p := path.Join(u.Root, path.Join("/", req.Tc.Aname))
+	qid, err := u.qid(node{path: p})
 	if err != nil {
 		req.RespondError(err)
 		return
 	}
 
-	qid := dir2Qid(fid.st)
+	fid := &Fid{path: p, root: p}
+	u.addFid(fid)
+	req.Fid.Aux = fid
 	req.RespondRattach(qid)
 }
 
@@ -384,41 +338,34 @@ func (u *Ufs) Walk(req *srv.Req) {
 	fid := req.Fid.Aux.(*Fid)
 	tc := req.Tc
 
-	err := fid.stat()
-	if err != nil {
-		req.RespondError(err)
-		return
-	}
-
 	cur, root := fid.paths()
-	wqids := make([]ninep.Qid, len(tc.Wname))
-	i := 0
-	for ; i < len(tc.Wname); i++ {
+	wqids := make([]ninep.Qid, 0, len(tc.Wname))
+	for _, name := range tc.Wname {
 		// srv has refused names with a slash in them. path.Join takes
 		// ".." lexically, so that a symlink cannot turn it into a step
 		// out of the tree; at the root, ".." stays at the root.
-		p := path.Join(cur, tc.Wname[i])
-		if tc.Wname[i] == ".." && cur == root {
+		p := path.Join(cur, name)
+		if name == ".." && cur == root {
 			p = cur
 		}
 
-		st, err := os.Lstat(p)
+		qid, err := u.qid(node{path: p})
 		if err != nil {
-			if i == 0 {
-				req.RespondError(Enoent)
+			if len(wqids) == 0 {
+				req.RespondError(err)
 				return
 			}
 
 			break
 		}
 
-		wqids[i] = *dir2Qid(st)
+		wqids = append(wqids, *qid)
 		cur = p
 	}
 
 	// A walk that stops short leaves fid as it was when newfid is fid,
 	// and makes no new one.
-	if i == len(tc.Wname) {
+	if len(wqids) == len(tc.Wname) {
 		if req.Newfid.Aux == nil {
 			nfid := &Fid{path: cur, root: root}
 			u.addFid(nfid)
@@ -427,105 +374,158 @@ func (u *Ufs) Walk(req *srv.Req) {
 			req.Newfid.Aux.(*Fid).setPath(cur)
 		}
 	}
-	req.RespondRwalk(wqids[0:i])
+	req.RespondRwalk(wqids)
 }
 
-func (*Ufs) Open(req *srv.Req) {
+func (u *Ufs) Open(req *srv.Req) {
 	fid := req.Fid.Aux.(*Fid)
-	tc := req.Tc
-	err := fid.stat()
-	if err != nil {
-		req.RespondError(err)
-		return
-	}
-
-	var e error
 	p, _ := fid.paths()
-	fid.file, e = os.OpenFile(p, omode2uflags(tc.Mode), 0)
-	if e != nil {
-		req.RespondError(toError(e))
-		return
-	}
-
-	req.RespondRopen(dir2Qid(fid.st), 0)
-}
-
-func (*Ufs) Create(req *srv.Req) {
-	fid := req.Fid.Aux.(*Fid)
-	tc := req.Tc
-	err := fid.stat()
+	f, err := openFile(p, omode2uflags(req.Tc.Mode), 0)
 	if err != nil {
 		req.RespondError(err)
 		return
 	}
 
+	qid, err := u.qid(node{path: p, file: f})
+	if err != nil {
+		f.Close()
+		req.RespondError(err)
+		return
+	}
+
+	fid.opened(p, f, false)
+	req.RespondRopen(qid, 0)
+}
+
+func (u *Ufs) Create(req *srv.Req) {
+	fid := req.Fid.Aux.(*Fid)
+	tc := req.Tc
 	dir, _ := fid.paths()
-	path := dir + "/" + tc.Name
-	var e error = nil
-	var file *os.File = nil
-	switch {
-	case tc.Perm&ninep.DMDIR != 0:
-		e = os.Mkdir(path, os.FileMode(tc.Perm&0777))
-
-	case tc.Perm&ninep.DMSYMLINK != 0:
-		e = os.Symlink(tc.Ext, path)
-
-	case tc.Perm&ninep.DMLINK != 0:
-		n, e := strconv.ParseUint(tc.Ext, 10, 0)
-		if e != nil {
-			break
+	p := path.Join(dir, tc.Name)
+	mode := tc.Perm & 0777
+	if req.Conn.Dotu {
+		if tc.Perm&ninep.DMSETUID != 0 {
+			mode |= unix.S_ISUID
 		}
+		if tc.Perm&ninep.DMSETGID != 0 {
+			mode |= unix.S_ISGID
+		}
+	}
 
-		ofid := req.Conn.FidGet(uint32(n))
-		if ofid == nil {
-			req.RespondError(srv.Eunknownfid)
+	var uid, gid uint32
+	if !u.Passthrough {
+		var err error
+		if uid, gid, err = u.owner(req.Fid.User, dir); err != nil {
+			req.RespondError(err)
 			return
 		}
+	}
 
-		old, _ := ofid.Aux.(*Fid).paths()
-		e = os.Link(old, path)
-		ofid.DecRef()
+	// A symlink or special file is made, not opened: opening a symlink
+	// would open its target, and opening a pipe would wait for a writer.
+	var f *os.File
+	var err error
+	switch perm := tc.Perm; {
+	case perm&ninep.DMDIR != 0:
+		if err = u.mkdir(p, mode, uid, gid); err == nil {
+			f, err = openFile(p, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		}
 
-	case tc.Perm&ninep.DMNAMEDPIPE != 0:
-	case tc.Perm&ninep.DMDEVICE != 0:
-		req.RespondError(&ninep.Error{"not implemented", ninep.EIO})
-		return
+	case perm&ninep.DMSYMLINK != 0:
+		err = u.symlink(tc.Ext, p, uid, gid)
+
+	case perm&ninep.DMLINK != 0:
+		err = linkFid(req, tc.Ext, p)
+
+	case perm&(ninep.DMDEVICE|ninep.DMNAMEDPIPE|ninep.DMSOCKET) != 0:
+		var typ, major, minor uint32
+		if typ, major, minor, err = special(perm, tc.Ext); err == nil {
+			err = u.mknod(p, typ|mode, major, minor, uid, gid)
+		}
 
 	default:
-		var mode uint32 = tc.Perm & 0777
-		if req.Conn.Dotu {
-			if tc.Perm&ninep.DMSETUID > 0 {
-				mode |= syscall.S_ISUID
-			}
-			if tc.Perm&ninep.DMSETGID > 0 {
-				mode |= syscall.S_ISGID
-			}
-		}
-		file, e = os.OpenFile(path, omode2uflags(tc.Mode)|os.O_CREATE, os.FileMode(mode))
+		f, err = u.create(p, omode2uflags(tc.Mode), mode, uid, gid)
 	}
-
-	if file == nil && e == nil {
-		file, e = os.OpenFile(path, omode2uflags(tc.Mode), 0)
-	}
-
-	if e != nil {
-		req.RespondError(toError(e))
-		return
-	}
-
-	fid.setPath(path)
-	fid.file = file
-	err = fid.stat()
 	if err != nil {
 		req.RespondError(err)
 		return
 	}
 
-	req.RespondRcreate(dir2Qid(fid.st), 0)
+	qid, err := u.qid(node{path: p, file: f})
+	if err != nil {
+		if f != nil {
+			f.Close()
+		}
+		req.RespondError(err)
+		return
+	}
+
+	fid.opened(p, f, false)
+	req.RespondRcreate(qid, 0)
+}
+
+// owner returns the uid and gid that a 9P2000 Tcreate by usr in the
+// directory dir records under the mapped model: the user's id, and the
+// user's primary group or, if the user pool names none, the directory's
+// group, as 9P2000's create(5) has it.
+func (u *Ufs) owner(usr ninep.User, dir string) (uid, gid uint32, err error) {
+	if groups := usr.Groups(); len(groups) > 0 && groups[0] != nil {
+		return uint32(usr.Id()), uint32(groups[0].Id()), nil
+	}
+
+	st, err := u.stat(node{path: dir})
+	if err != nil {
+		return 0, 0, err
+	}
+	return uint32(usr.Id()), st.gid, nil
+}
+
+// special returns the type and device number of the 9P2000.u special
+// file that perm and ext describe: a device's ext is "c major minor" or
+// "b major minor".
+func special(perm uint32, ext string) (typ, major, minor uint32, err error) {
+	switch {
+	case perm&ninep.DMNAMEDPIPE != 0:
+		return unix.S_IFIFO, 0, 0, nil
+	case perm&ninep.DMSOCKET != 0:
+		return unix.S_IFSOCK, 0, 0, nil
+	}
+
+	var c rune
+	if n, _ := fmt.Sscanf(ext, "%c %d %d", &c, &major, &minor); n == 3 {
+		switch c {
+		case 'c':
+			return unix.S_IFCHR, major, minor, nil
+		case 'b':
+			return unix.S_IFBLK, major, minor, nil
+		}
+	}
+	return 0, 0, 0, &ninep.Error{Err: "invalid device " + strconv.Quote(ext), Errornum: ninep.EINVAL}
+}
+
+// linkFid makes p a hard link to the file of the fid whose number ext
+// holds, as a 9P2000.u Tcreate with DMLINK asks.
+func linkFid(req *srv.Req, ext, p string) error {
+	n, err := strconv.ParseUint(ext, 10, 32)
+	if err != nil {
+		return &ninep.Error{Err: "invalid fid " + strconv.Quote(ext), Errornum: ninep.EINVAL}
+	}
+
+	ofid := req.Conn.FidGet(uint32(n))
+	if ofid == nil {
+		return srv.Eunknownfid
+	}
+	defer ofid.DecRef()
+
+	old, ok := ofid.Aux.(*Fid)
+	if !ok {
+		return srv.Eunknownfid
+	}
+	from, _ := old.paths()
+	return link(from, p)
 }
 
 func (u *Ufs) Read(req *srv.Req) {
-	dbg := u.Debuglevel&srv.DbgLogFcalls != 0
 	fid := req.Fid.Aux.(*Fid)
 	tc := req.Tc
 	rc := req.Rc
@@ -535,101 +535,131 @@ func (u *Ufs) Read(req *srv.Req) {
 	}
 
 	// The open file is read, not the path, which a remove or a rename
-	// may have taken away.
+	// may have taken away. A symlink or special file Tcreate made has no
+	// open file.
+	f, _ := fid.handle()
+	if f == nil {
+		req.RespondError(srv.Ebaduse)
+		return
+	}
+
 	var count int
-	var e error
+	var err error
 	if req.Fid.Type&ninep.QTDIR != 0 {
-		dir, _ := fid.paths()
-		if tc.Offset == 0 {
-			var e error
-			// If we got here, it was open. Can't really seek
-			// in most cases, just close and reopen it.
-			fid.file.Close()
-			if fid.file, e = os.OpenFile(dir, omode2uflags(req.Fid.Omode), 0); e != nil {
-				req.RespondError(toError(e))
-				return
-			}
-
-			if fid.dirs, e = fid.file.Readdir(-1); e != nil {
-				req.RespondError(toError(e))
-				return
-			}
-
-			if dbg {
-				log.Printf("Read: read %d entries", len(fid.dirs))
-			}
-			fid.dirents = nil
-			fid.direntends = nil
-			for i := 0; i < len(fid.dirs); i++ {
-				path := dir + "/" + fid.dirs[i].Name()
-				st, err := dir2Dir(path, fid.dirs[i], req.Conn.Dotu, req.Conn.Srv.Upool)
-				if err != nil {
-					if dbg {
-						log.Printf("dbg: stat of %v: %v", path, err)
-					}
-					continue
-				}
-				if dbg {
-					log.Printf("Stat: %v is %v", path, st)
-				}
-				b := ninep.PackDir(st, req.Conn.Dotu)
-				fid.dirents = append(fid.dirents, b...)
-				count += len(b)
-				fid.direntends = append(fid.direntends, count)
-				if dbg {
-					log.Printf("fid.direntends is %v\n", fid.direntends)
-				}
-			}
-		}
-
-		switch {
-		case tc.Offset > uint64(len(fid.dirents)):
-			count = 0
-		case len(fid.dirents[tc.Offset:]) > int(tc.Count):
-			count = int(tc.Count)
-		default:
-			count = len(fid.dirents[tc.Offset:])
-		}
-
-		if dbg {
-			log.Printf("readdir: count %v @ offset %v", count, tc.Offset)
-		}
-		nextend := sort.SearchInts(fid.direntends, int(tc.Offset)+count)
-		if nextend < len(fid.direntends) {
-			if fid.direntends[nextend] > int(tc.Offset)+count {
-				if nextend > 0 {
-					count = fid.direntends[nextend-1] - int(tc.Offset)
-				} else {
-					count = 0
-				}
-			}
-		}
-		if dbg {
-			log.Printf("readdir: count adjusted %v @ offset %v", count, tc.Offset)
-		}
-		if count == 0 && int(tc.Offset) < len(fid.dirents) && len(fid.dirents) > 0 {
-			req.RespondError(&ninep.Error{"too small read size for dir entry", ninep.EINVAL})
-			return
-		}
-		copy(rc.Data, fid.dirents[tc.Offset:int(tc.Offset)+count])
-	} else {
-		count, e = fid.file.ReadAt(rc.Data, int64(tc.Offset))
-		if e != nil && e != io.EOF {
-			req.RespondError(toError(e))
-			return
-		}
+		count, err = u.readDir(req, fid, f)
+	} else if count, err = f.ReadAt(rc.Data, int64(tc.Offset)); err == io.EOF {
+		err = nil
+	}
+	if err != nil {
+		req.RespondError(err)
+		return
 	}
 
 	ninep.SetRreadCount(rc, uint32(count))
 	req.Respond()
 }
 
+// readDir fills the Rread of a read of the open directory f with the
+// stats of the entries from the read's offset on; at offset 0 it lists
+// the directory afresh.
+func (u *Ufs) readDir(req *srv.Req, fid *Fid, f *os.File) (int, error) {
+	dbg := u.Debuglevel&srv.DbgLogFcalls != 0
+	tc := req.Tc
+	rc := req.Rc
+	fid.dirMu.Lock()
+	defer fid.dirMu.Unlock()
+
+	var count int
+	if tc.Offset == 0 {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return 0, err
+		}
+		names, err := f.Readdirnames(-1)
+		if err != nil {
+			return 0, err
+		}
+
+		if dbg {
+			log.Printf("Read: read %d entries", len(names))
+		}
+		dir, _ := fid.paths()
+		fid.dirents = nil
+		fid.direntends = nil
+		for _, name := range names {
+			path := dir + "/" + name
+			st, err := u.stat(node{path: path})
+			if err != nil {
+				if dbg {
+					log.Printf("dbg: stat of %v: %v", path, err)
+				}
+				continue
+			}
+			d := u.dir(path, st, req.Conn.Dotu, req.Conn.Srv.Upool)
+			if dbg {
+				log.Printf("Stat: %v is %v", path, d)
+			}
+			b := ninep.PackDir(d, req.Conn.Dotu)
+			fid.dirents = append(fid.dirents, b...)
+			count += len(b)
+			fid.direntends = append(fid.direntends, count)
+			if dbg {
+				log.Printf("fid.direntends is %v\n", fid.direntends)
+			}
+		}
+	}
+
+	switch {
+	case tc.Offset > uint64(len(fid.dirents)):
+		count = 0
+	case len(fid.dirents[tc.Offset:]) > int(tc.Count):
+		count = int(tc.Count)
+	default:
+		count = len(fid.dirents[tc.Offset:])
+	}
+
+	if dbg {
+		log.Printf("readdir: count %v @ offset %v", count, tc.Offset)
+	}
+	nextend := sort.SearchInts(fid.direntends, int(tc.Offset)+count)
+	if nextend < len(fid.direntends) {
+		if fid.direntends[nextend] > int(tc.Offset)+count {
+			if nextend > 0 {
+				count = fid.direntends[nextend-1] - int(tc.Offset)
+			} else {
+				count = 0
+			}
+		}
+	}
+	if dbg {
+		log.Printf("readdir: count adjusted %v @ offset %v", count, tc.Offset)
+	}
+	if count == 0 && int(tc.Offset) < len(fid.dirents) && len(fid.dirents) > 0 {
+		return 0, &ninep.Error{Err: "too small read size for dir entry", Errornum: ninep.EINVAL}
+	}
+	copy(rc.Data, fid.dirents[tc.Offset:int(tc.Offset)+count])
+	return count, nil
+}
+
 func (*Ufs) Write(req *srv.Req) {
 	fid := req.Fid.Aux.(*Fid)
 	tc := req.Tc
-	n, e := fid.file.WriteAt(tc.Data, int64(tc.Offset))
-	if e != nil {
-		req.RespondError(toError(e))
+	f, appending := fid.handle()
+	if f == nil {
+		req.RespondError(srv.Ebaduse)
+		return
+	}
+
+	// A file opened O_APPEND takes each write at its end, and os.File
+	// refuses it a WriteAt.
+	var n int
+	var err error
+	if appending {
+		n, err = f.Write(tc.Data)
+	} else {
+		n, err = f.WriteAt(tc.Data, int64(tc.Offset))
+	}
+	if err != nil {
+		req.RespondError(err)
 		return
 	}
 
@@ -639,86 +669,66 @@ func (*Ufs) Write(req *srv.Req) {
 func (*Ufs) Clunk(req *srv.Req) { req.RespondRclunk() }
 
 func (*Ufs) Remove(req *srv.Req) {
-	fid := req.Fid.Aux.(*Fid)
-	err := fid.stat()
-	if err != nil {
+	p, _ := req.Fid.Aux.(*Fid).paths()
+	if err := os.Remove(p); err != nil {
 		req.RespondError(err)
-		return
-	}
-
-	p, _ := fid.paths()
-	e := os.Remove(p)
-	if e != nil {
-		req.RespondError(toError(e))
 		return
 	}
 
 	req.RespondRremove()
 }
 
-func (*Ufs) Stat(req *srv.Req) {
-	fid := req.Fid.Aux.(*Fid)
-	if err := fid.stat(); err != nil {
-		req.RespondError(err)
-		return
-	}
-
-	p, _ := fid.paths()
-	st, err := dir2Dir(p, fid.st, req.Conn.Dotu, req.Conn.Srv.Upool)
+func (u *Ufs) Stat(req *srv.Req) {
+	n := req.Fid.Aux.(*Fid).node()
+	st, err := u.stat(n)
 	if err != nil {
 		req.RespondError(err)
 		return
 	}
-	req.RespondRstat(st)
+
+	req.RespondRstat(u.dir(n.path, st, req.Conn.Dotu, req.Conn.Srv.Upool))
 }
 
-func lookup(uid string, group bool) (uint32, *ninep.Error) {
-	if uid == "" {
+// lookupUser returns the uid of the user called name, or ninep.NOUID if
+// name is empty.
+func lookupUser(name string) (uint32, error) {
+	if name == "" {
 		return ninep.NOUID, nil
 	}
-	usr, e := user.Lookup(uid)
-	if e != nil {
-		return ninep.NOUID, toError(e)
+	usr, err := user.Lookup(name)
+	if err != nil {
+		return ninep.NOUID, err
 	}
-	conv := usr.Uid
-	if group {
-		conv = usr.Gid
+	id, err := strconv.ParseUint(usr.Uid, 10, 32)
+	if err != nil {
+		return ninep.NOUID, err
 	}
-	u, e := strconv.Atoi(conv)
-	if e != nil {
-		return ninep.NOUID, toError(e)
+	return uint32(id), nil
+}
+
+// lookupGroup returns the gid of the group called name, or ninep.NOUID if
+// name is empty.
+func lookupGroup(name string) (uint32, error) {
+	if name == "" {
+		return ninep.NOUID, nil
 	}
-	return uint32(u), nil
+	grp, err := user.LookupGroup(name)
+	if err != nil {
+		return ninep.NOUID, err
+	}
+	id, err := strconv.ParseUint(grp.Gid, 10, 32)
+	if err != nil {
+		return ninep.NOUID, err
+	}
+	return uint32(id), nil
 }
 
 func (u *Ufs) Wstat(req *srv.Req) {
 	var changed bool
 	fid := req.Fid.Aux.(*Fid)
-	err := fid.stat()
-	if err != nil {
-		req.RespondError(err)
-		return
-	}
-
 	fpath, root := fid.paths()
+	n := node{path: fpath}
 	dir := &req.Tc.Dir
-	if dir.Mode != 0xFFFFFFFF {
-		changed = true
-		mode := dir.Mode & 0777
-		if req.Conn.Dotu {
-			if dir.Mode&ninep.DMSETUID > 0 {
-				mode |= syscall.S_ISUID
-			}
-			if dir.Mode&ninep.DMSETGID > 0 {
-				mode |= syscall.S_ISGID
-			}
-		}
-		e := os.Chmod(fpath, os.FileMode(mode))
-		if e != nil {
-			req.RespondError(toError(e))
-			return
-		}
-	}
 
 	uid, gid := ninep.NOUID, ninep.NOUID
 	if req.Conn.Dotu {
@@ -729,27 +739,40 @@ func (u *Ufs) Wstat(req *srv.Req) {
 	// Try to find local uid, gid by name.
 	if (dir.Uid != "" || dir.Gid != "") && !req.Conn.Dotu {
 		changed = true
-		uid, err = lookup(dir.Uid, false)
-		if err != nil {
+		var err error
+		if uid, err = lookupUser(dir.Uid); err != nil {
 			req.RespondError(err)
 			return
 		}
-
-		// BUG(akumar): Lookup will never find gids
-		// corresponding to group names, because
-		// it only operates on user names.
-		gid, err = lookup(dir.Gid, true)
-		if err != nil {
+		if gid, err = lookupGroup(dir.Gid); err != nil {
 			req.RespondError(err)
 			return
 		}
 	}
 
+	// The owner changes before the mode, so that the mode is the one
+	// asked for: a chown clears the setuid and setgid bits.
 	if uid != ninep.NOUID || gid != ninep.NOUID {
 		changed = true
-		e := os.Chown(fpath, int(uid), int(gid))
-		if e != nil {
-			req.RespondError(toError(e))
+		if err := u.chown(n, uid, gid); err != nil {
+			req.RespondError(err)
+			return
+		}
+	}
+
+	if dir.Mode != 0xFFFFFFFF {
+		changed = true
+		mode := dir.Mode & 0777
+		if req.Conn.Dotu {
+			if dir.Mode&ninep.DMSETUID > 0 {
+				mode |= unix.S_ISUID
+			}
+			if dir.Mode&ninep.DMSETGID > 0 {
+				mode |= unix.S_ISGID
+			}
+		}
+		if err := u.chmod(n, mode); err != nil {
+			req.RespondError(err)
 			return
 		}
 	}
@@ -770,7 +793,7 @@ func (u *Ufs) Wstat(req *srv.Req) {
 		}
 
 		if err := u.rename(fpath, newname); err != nil {
-			req.RespondError(toError(err))
+			req.RespondError(err)
 			return
 		}
 		fpath = newname
@@ -778,40 +801,29 @@ func (u *Ufs) Wstat(req *srv.Req) {
 
 	if dir.Length != 0xFFFFFFFFFFFFFFFF {
 		changed = true
-		e := os.Truncate(fpath, int64(dir.Length))
-		if e != nil {
-			req.RespondError(toError(e))
+		if err := os.Truncate(fpath, int64(dir.Length)); err != nil {
+			req.RespondError(err)
 			return
 		}
 	}
 
-	// If either mtime or atime need to be changed, then
-	// we must change both.
 	if dir.Mtime != ^uint32(0) || dir.Atime != ^uint32(0) {
 		changed = true
-		mt, at := time.Unix(int64(dir.Mtime), 0), time.Unix(int64(dir.Atime), 0)
-		if cmt, cat := (dir.Mtime == ^uint32(0)), (dir.Atime == ^uint32(0)); cmt || cat {
-			st, e := os.Stat(fpath)
-			if e != nil {
-				req.RespondError(toError(e))
-				return
-			}
-			switch cmt {
-			case true:
-				mt = st.ModTime()
-			default:
-				at = atime(st.Sys().(*syscall.Stat_t))
-			}
+		at, mt := omitTime, omitTime
+		if dir.Atime != ^uint32(0) {
+			at = unix.NsecToTimespec(int64(dir.Atime) * 1e9)
 		}
-		e := os.Chtimes(fpath, at, mt)
-		if e != nil {
-			req.RespondError(toError(e))
+		if dir.Mtime != ^uint32(0) {
+			mt = unix.NsecToTimespec(int64(dir.Mtime) * 1e9)
+		}
+		if err := utimes(fpath, at, mt); err != nil {
+			req.RespondError(err)
 			return
 		}
 	}
 
-	if !changed && fid.file != nil {
-		fid.file.Sync()
+	if f, _ := fid.handle(); !changed && f != nil {
+		f.Sync()
 	}
 	req.RespondRwstat()
 }

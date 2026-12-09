@@ -5,10 +5,50 @@
 package ufs
 
 import (
-	"syscall"
-	"time"
+	"os"
+
+	"github.com/lionkov/ninep"
+	"golang.org/x/sys/unix"
 )
 
-func atime(stat *syscall.Stat_t) time.Time {
-	return time.Unix(stat.Atim.Unix())
+// The timestamps utimensat leaves as they are, or sets to the present.
+const (
+	utimeOmit = unix.UTIME_OMIT
+	utimeNow  = unix.UTIME_NOW
+)
+
+// errNoAttr is getxattr's errno for an attribute the file does not have.
+const errNoAttr = unix.ENODATA
+
+// The 9P2000.L open flags only Linux has, with its own value for each.
+var osOpenFlags = []openFlag{
+	{ninep.LONOATIME, unix.O_NOATIME},
+}
+
+func fdatasync(f *os.File) error { return unix.Fdatasync(int(f.Fd())) }
+
+func statfsOf(s *unix.Statfs_t) ninep.Statfs {
+	return ninep.Statfs{
+		Type:    uint32(s.Type),
+		Bsize:   uint32(s.Bsize),
+		Blocks:  s.Blocks,
+		Bfree:   s.Bfree,
+		Bavail:  s.Bavail,
+		Files:   s.Files,
+		Ffree:   s.Ffree,
+		Fsid:    uint64(uint32(s.Fsid.Val[0])) | uint64(uint32(s.Fsid.Val[1]))<<32,
+		Namelen: uint32(s.Namelen),
+	}
+}
+
+// setlk and getlk take, release and test the locks of an open file
+// description, not of the process: each client's open conflicts with the
+// others', though all are the server's, and closing one file does not
+// release the locks of another.
+func setlk(f *os.File, lk *unix.Flock_t) error {
+	return unix.FcntlFlock(f.Fd(), unix.F_OFD_SETLK, lk)
+}
+
+func getlk(f *os.File, lk *unix.Flock_t) error {
+	return unix.FcntlFlock(f.Fd(), unix.F_OFD_GETLK, lk)
 }

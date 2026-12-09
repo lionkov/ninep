@@ -58,22 +58,19 @@ tree, but containing symlinks needs `os.Root`, whose `Rename`,
 
 ufs performs every operation as the server process, whatever user
 attached. Files a client creates belong to the server's user, and the
-host's permission checks are the server's, not the client's.
+host's permission checks are the server's, not the client's. The mapped
+model records the owner and mode a client gives a file, but nothing
+checks a client's requests against them: every client can do what the
+server can.
 
-### 9P2000.u stat panics on a file whose owner is unknown
+### A fid names a path, not a file
 
-`Dir.dotu` calls `Name` on the result of `Upool.Uid2User`, which is nil
-when the uid has no account (as `ninep.OsUsers` returns for any uid
-without a passwd entry). Stat or a directory read that reaches such a
-file panics.
-
-### Creating special files is broken
-
-In `Ufs.Create`, the `DMNAMEDPIPE` case has an empty body (Go cases do
-not fall through), so creating a named pipe fails with ENOENT from the
-later open. The `DMLINK` case declares a new `e` that shadows the outer
-one, so its errors are lost. For devices, `Dir.dotu` splits `Rdev` as
-`major<<24 | minor`, which is Darwin's layout, not Linux's.
+A ufs fid holds its file's path. A rename moves the paths of the fids it
+affects, but a fid of a file that is removed, or replaced by a rename
+onto its name, names whatever later takes that name, or nothing. Only an
+open fid keeps its file, through its descriptor, and only for the
+requests that use the descriptor: reads, writes, Tstat, Tgetattr, and
+Tsetattr except of the times.
 
 ## Tests and tooling
 

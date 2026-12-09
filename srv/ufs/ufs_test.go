@@ -37,15 +37,19 @@ func testTree(t *testing.T) (dir, root string) {
 // connect starts a server exporting root and connects a client to it,
 // speaking 9P2000.u if dotu is true.
 func connect(t *testing.T, root string, dotu ...bool) (*clnt.Clnt, ninep.User) {
+	return connectUfs(t, &Ufs{Root: root}, len(dotu) > 0 && dotu[0])
+}
+
+// connectUfs starts u and connects a client to it, speaking 9P2000.u if
+// dotu is true.
+func connectUfs(t *testing.T, u *Ufs, dotu bool) (*clnt.Clnt, ninep.User) {
 	user := ninep.OsUsers.Uid2User(os.Geteuid())
 	if user == nil {
 		t.Skip("cannot look up the current user")
 	}
 
-	u := new(Ufs)
 	u.Id = "ufs"
-	u.Root = root
-	u.Dotu = len(dotu) > 0 && dotu[0]
+	u.Dotu = dotu
 	if !u.Start(u) {
 		t.Fatal("Start failed")
 	}
