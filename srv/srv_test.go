@@ -322,6 +322,59 @@ func TestFlushedRequestNotRun(t *testing.T) {
 	}
 }
 
+// A Tclunk frees its fid even when the file server fails it.
+func TestClunkFreesFidOnError(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	ops := newTestOps()
+	c := startTestServer(t, ops)
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, false)
+	})
+	waitReq(t, ops.attached, "Tattach").RespondRattach(&ninep.Qid{Type: ninep.QTDIR})
+	c.recv()
+
+	// testOps fails every Clunk with Eperm.
+	for _, want := range []error{Eperm, Eunknownfid} {
+		c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTclunk(fc, 1) })
+		if rc := c.recv(); rc.Type != ninep.Rerror || rc.Error != want.(*ninep.Error).Err {
+			t.Fatalf("got %v, want Rerror %q", rc, want)
+		}
+	}
+}
+
+// A flushed Tclunk counts as never sent: its fid stays, even if its reply
+// buffer, recycled, still holds an Rclunk.
+func TestFlushedClunkKeepsFid(t *testing.T) {
+	s := newTestServer(t, newTestOps())
+	conn := &Conn{
+		Srv:     s,
+		Fidpool: make(map[uint32]*Fid),
+		Reqs:    make(map[uint16]*Req),
+		Reqout:  make(chan *Req, 1),
+	}
+	fid := conn.FidNew(1) // the pool's reference
+
+	tc := ninep.NewFcall(8192)
+	if err := ninep.PackTclunk(tc, 1); err != nil {
+		t.Fatal(err)
+	}
+	ninep.SetTag(tc, 1)
+	rc := ninep.NewFcall(8192)
+	ninep.PackRclunk(rc)
+	fid.IncRef() // the request's reference, as Process takes it
+	req := &Req{Tc: tc, Rc: rc, Conn: conn, Fid: fid, status: reqWork}
+	conn.Reqs[1] = req
+	req.Flush()
+
+	if conn.FidGet(1) == nil {
+		t.Errorf("the flushed Tclunk freed its fid")
+	}
+}
+
 // The ename of an Rerror must be the error's text alone. The errno is a
 // separate field; appending it to the text made clients report it twice.
 func TestRerrorEname(t *testing.T) {

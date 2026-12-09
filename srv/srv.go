@@ -479,6 +479,14 @@ func (req *Req) Respond() {
 	}
 }
 
+// flushed reports whether the request was flushed: its response, if
+// any, is never sent.
+func (req *Req) flushed() bool {
+	req.Lock()
+	defer req.Unlock()
+	return req.status&reqFlush != 0
+}
+
 // Should be called to cancel a request. Should only be called
 // from the Flush operation if the FlushOp is implemented.
 func (req *Req) Flush() {

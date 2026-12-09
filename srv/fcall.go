@@ -441,8 +441,10 @@ func (srv *Srv) clunk(req *Req) {
 	(req.Conn.Srv.ops).(ReqOps).Clunk(req)
 }
 
+// A Tclunk or Tremove frees its fid whether it succeeds or fails, but a
+// flushed one counts as never sent, and leaves the fid alone.
 func (srv *Srv) clunkPost(req *Req) {
-	if req.Rc != nil && req.Rc.Type == ninep.Rclunk && req.Fid != nil {
+	if req.Fid != nil && !req.flushed() {
 		req.Fid.DecRef()
 	}
 }
@@ -450,7 +452,7 @@ func (srv *Srv) clunkPost(req *Req) {
 func (srv *Srv) remove(req *Req) { (req.Conn.Srv.ops).(ReqOps).Remove(req) }
 
 func (srv *Srv) removePost(req *Req) {
-	if req.Rc != nil && req.Fid != nil {
+	if req.Fid != nil && !req.flushed() {
 		req.Fid.DecRef()
 	}
 }
