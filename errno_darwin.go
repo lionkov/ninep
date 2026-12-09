@@ -97,5 +97,5 @@ var darwinToLinux = map[syscall.Errno]uint32{
 	syscall.ESHLIBVERS:      8,
 	syscall.EBADMACHO:       8,
 	syscall.ENOPOLICY:       EINVAL,
-	syscall.EQFULL:          105, // output queue full: ENOBUFS
+	syscall.Errno(106):      105, // EQFULL, output queue full, which syscall names only for arm64: ENOBUFS
 }
