@@ -131,15 +131,27 @@ func PackRcreate(fc *Fcall, qid *Qid, iounit uint32) error {
 // fc.Data and call SetRreadCount to update the data size to the
 // actual value.
 func InitRread(fc *Fcall, count uint32) error {
-	size := int(4 + count) /* count[4] data[count] */
-	p, err := packCommon(fc, size, Rread)
+	return initCountData(fc, Rread, count)
+}
+
+// initCountData initializes fc to hold a message of type typ made of
+// count[4] and room for count bytes of data[count], as Rread and Rreaddir
+// are.
+func initCountData(fc *Fcall, typ uint8, count uint32) error {
+	// Checked before int(count), which is negative on 32-bit platforms
+	// for counts of 2GiB and more.
+	if uint64(count) > uint64(len(fc.Buf)) {
+		return &Error{"buffer too small", EINVAL}
+	}
+
+	p, err := packCommon(fc, 4+int(count), typ) /* count[4] data[count] */
 	if err != nil {
 		return err
 	}
 
 	fc.Count = count
-	fc.Data = p[4 : fc.Count+4]
-	p = pint32(count, p)
+	fc.Data = p[4 : 4+int(count)]
+	pint32(count, p)
 	return nil
 }
 

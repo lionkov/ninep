@@ -7,6 +7,7 @@ package ninep
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -19,13 +20,14 @@ type msgCase struct {
 	want Fcall
 
 	// optional is how many bytes at the end of the message may be left
-	// out: a 9P2000.u Tauth or Tattach may omit n_uname.
+	// out: a 9P2000.u Tauth or Tattach may omit n_uname, a Tfsync its
+	// datasync.
 	optional int
 }
 
 // unpacked is the Fcall Unpack starts from: no fids.
 func unpacked() Fcall {
-	return Fcall{Fid: NOFID, Afid: NOFID, Newfid: NOFID}
+	return Fcall{Fid: NOFID, Afid: NOFID, Newfid: NOFID, Dfid: NOFID}
 }
 
 func testQid(n uint64) Qid {
@@ -174,10 +176,156 @@ func msgCases() []msgCase {
 	add("Rremove", false, PackRremove, want)
 	add("Rwstat", false, PackRwstat, want)
 
+	// 9P2000.L
+	q := testQid(1)
+
+	want = unpacked()
+	want.Errornum = ENOENT
+	add("Rlerror", false, func(fc *Fcall) error { return PackRlerror(fc, ENOENT) }, want)
+
+	want = unpacked()
+	want.Fid = 1
+	add("Tstatfs", false, func(fc *Fcall) error { return PackTstatfs(fc, 1) }, want)
+	add("Treadlink", false, func(fc *Fcall) error { return PackTreadlink(fc, 1) }, want)
+
+	st := Statfs{Type: 0x01021997, Bsize: 4096, Blocks: 1 << 33, Bfree: 2, Bavail: 3, Files: 4, Ffree: 5, Fsid: 6, Namelen: 255}
+	want = unpacked()
+	want.Statfs = st
+	add("Rstatfs", false, func(fc *Fcall) error { return PackRstatfs(fc, &st) }, want)
+
+	want = unpacked()
+	want.Fid, want.Flags = 1, LORDWR|LOTRUNC|LOAPPEND
+	add("Tlopen", false, func(fc *Fcall) error { return PackTlopen(fc, 1, LORDWR|LOTRUNC|LOAPPEND) }, want)
+
+	want = unpacked()
+	want.Qid, want.Iounit = q, 8168
+	add("Rlopen", false, func(fc *Fcall) error { return PackRlopen(fc, &q, 8168) }, want)
+	add("Rlcreate", false, func(fc *Fcall) error { return PackRlcreate(fc, &q, 8168) }, want)
+
+	want = unpacked()
+	want.Fid, want.Name, want.Flags, want.Perm, want.Ngid = 1, "file", LOWRONLY|LOCREATE|LOEXCL, 0100644, 100
+	add("Tlcreate", false, func(fc *Fcall) error {
+		return PackTlcreate(fc, 1, "file", LOWRONLY|LOCREATE|LOEXCL, 0100644, 100)
+	}, want)
+
+	want = unpacked()
+	want.Fid, want.Name, want.Target, want.Ngid = 1, "link", "../target", 100
+	add("Tsymlink", false, func(fc *Fcall) error { return PackTsymlink(fc, 1, "link", "../target", 100) }, want)
+
+	want = unpacked()
+	want.Qid = q
+	add("Rsymlink", false, func(fc *Fcall) error { return PackRsymlink(fc, &q) }, want)
+	add("Rmknod", false, func(fc *Fcall) error { return PackRmknod(fc, &q) }, want)
+	add("Rmkdir", false, func(fc *Fcall) error { return PackRmkdir(fc, &q) }, want)
+
+	want = unpacked()
+	want.Fid, want.Name, want.Perm, want.Major, want.Minor, want.Ngid = 1, "null", 020666, 1, 3, 100
+	add("Tmknod", false, func(fc *Fcall) error { return PackTmknod(fc, 1, "null", 020666, 1, 3, 100) }, want)
+
+	want = unpacked()
+	want.Fid, want.Dfid, want.Name = 1, 2, "new"
+	add("Trename", false, func(fc *Fcall) error { return PackTrename(fc, 1, 2, "new") }, want)
+
+	want = unpacked()
+	want.Target = "/a/b"
+	add("Rreadlink", false, func(fc *Fcall) error { return PackRreadlink(fc, "/a/b") }, want)
+
+	want = unpacked()
+	want.Fid, want.Mask = 1, GAALL
+	add("Tgetattr", false, func(fc *Fcall) error { return PackTgetattr(fc, 1, GAALL) }, want)
+
+	attr := Attr{
+		Valid: GABASIC, Qid: q, Mode: 040755, Uid: 1000, Gid: 100, Nlink: 2, Rdev: 3,
+		Size: 1 << 40, Blksize: 4096, Blocks: 8,
+		Atime: Timespec{1, 2}, Mtime: Timespec{3, 4}, Ctime: Timespec{5, 6}, Btime: Timespec{7, 8},
+		Gen: 9, DataVersion: 10,
+	}
+	want = unpacked()
+	want.Attr = attr
+	add("Rgetattr", false, func(fc *Fcall) error { return PackRgetattr(fc, &attr) }, want)
+
+	sa := SetAttr{
+		Valid: SAMODE | SAUID | SAGID | SASIZE | SAATIME | SAMTIME | SAATIMESET,
+		Mode:  0644, Uid: 1000, Gid: 100, Size: 1 << 40, Atime: Timespec{1, 2}, Mtime: Timespec{3, 4},
+	}
+	want = unpacked()
+	want.Fid, want.SetAttr = 1, sa
+	add("Tsetattr", false, func(fc *Fcall) error { return PackTsetattr(fc, 1, &sa) }, want)
+
+	want = unpacked()
+	want.Fid, want.Newfid, want.Name = 1, 2, "user.comment"
+	add("Txattrwalk", false, func(fc *Fcall) error { return PackTxattrwalk(fc, 1, 2, "user.comment") }, want)
+
+	want = unpacked()
+	want.AttrSize = 1 << 16
+	add("Rxattrwalk", false, func(fc *Fcall) error { return PackRxattrwalk(fc, 1<<16) }, want)
+
+	want = unpacked()
+	want.Fid, want.Name, want.AttrSize, want.Flags = 1, "user.comment", 5, XATTRCREATE
+	add("Txattrcreate", false, func(fc *Fcall) error {
+		return PackTxattrcreate(fc, 1, "user.comment", 5, XATTRCREATE)
+	}, want)
+
+	want = unpacked()
+	want.Fid, want.Offset, want.Count = 1, 7, 4096
+	add("Treaddir", false, func(fc *Fcall) error { return PackTreaddir(fc, 1, 7, 4096) }, want)
+
+	want = unpacked()
+	want.Count, want.Data = 3, []byte("abc")
+	add("Rreaddir", false, func(fc *Fcall) error { return PackRreaddir(fc, []byte("abc")) }, want)
+
+	want = unpacked()
+	want.Fid, want.Datasync = 1, 1
+	add("Tfsync", false, func(fc *Fcall) error { return PackTfsync(fc, 1, 1) }, want)
+
+	lock := Lock{Type: LTWRLCK, Flags: LFBLOCK, Start: 1, Length: 2, ProcID: 3, ClientID: "host"}
+	want = unpacked()
+	want.Fid, want.Lock = 1, lock
+	add("Tlock", false, func(fc *Fcall) error { return PackTlock(fc, 1, &lock) }, want)
+
+	want = unpacked()
+	want.LockStatus = LSBLOCKED
+	add("Rlock", false, func(fc *Fcall) error { return PackRlock(fc, LSBLOCKED) }, want)
+
+	getlock := lock
+	getlock.Flags = 0
+	want = unpacked()
+	want.Fid, want.Lock = 1, getlock
+	add("Tgetlock", false, func(fc *Fcall) error { return PackTgetlock(fc, 1, &lock) }, want)
+
+	want = unpacked()
+	want.Lock = getlock
+	add("Rgetlock", false, func(fc *Fcall) error { return PackRgetlock(fc, &lock) }, want)
+
+	want = unpacked()
+	want.Dfid, want.Fid, want.Name = 2, 1, "hard"
+	add("Tlink", false, func(fc *Fcall) error { return PackTlink(fc, 2, 1, "hard") }, want)
+
+	want = unpacked()
+	want.Fid, want.Name, want.Perm, want.Ngid = 1, "dir", 0755, 100
+	add("Tmkdir", false, func(fc *Fcall) error { return PackTmkdir(fc, 1, "dir", 0755, 100) }, want)
+
+	want = unpacked()
+	want.Fid, want.Oldname, want.Dfid, want.Name = 1, "old", 2, "new"
+	add("Trenameat", false, func(fc *Fcall) error { return PackTrenameat(fc, 1, "old", 2, "new") }, want)
+
+	want = unpacked()
+	want.Fid, want.Name, want.Flags = 1, "dir", ATREMOVEDIR
+	add("Tunlinkat", false, func(fc *Fcall) error { return PackTunlinkat(fc, 1, "dir", ATREMOVEDIR) }, want)
+
+	want = unpacked()
+	add("Rrename", false, PackRrename, want)
+	add("Rsetattr", false, PackRsetattr, want)
+	add("Rxattrcreate", false, PackRxattrcreate, want)
+	add("Rfsync", false, PackRfsync, want)
+	add("Rlink", false, PackRlink, want)
+	add("Rrenameat", false, PackRrenameat, want)
+	add("Runlinkat", false, PackRunlinkat, want)
+
 	for i := range cases {
-		n := cases[i].name
-		if cases[i].dotu && (n == "Tauth/dotu=true" || n == "Tattach/dotu=true") {
-			cases[i].optional = 4
+		switch n := cases[i].name; n {
+		case "Tauth/dotu=true", "Tattach/dotu=true", "Tfsync":
+			cases[i].optional = 4 // n_uname, datasync
 		}
 	}
 
@@ -291,6 +439,76 @@ func TestUnpackOverlongCounts(t *testing.T) {
 	} {
 		if _, err := unpack(t, c.name, c.buf, c.dotu); err == nil {
 			t.Errorf("%s: accepted", c.name)
+		}
+	}
+}
+
+// Every message has a String of its own.
+func TestFcallString(t *testing.T) {
+	for _, c := range msgCases() {
+		fc, err := unpack(t, c.name, c.packet(t), c.dotu)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if s := fc.String(); strings.HasPrefix(s, "invalid call") {
+			t.Errorf("%s: String is %q", c.name, s)
+		}
+	}
+}
+
+func TestDirents(t *testing.T) {
+	ents := []Dirent{
+		{Qid: testQid(1), Offset: 1, Type: DTDIR, Name: "dir"},
+		{Qid: testQid(2), Offset: 2, Type: DTREG, Name: "file"},
+		{Qid: testQid(3), Offset: 1 << 62, Type: DTLNK, Name: ""},
+	}
+
+	fc := NewFcall(8192)
+	if err := InitRreaddir(fc, 100); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for i := range ents {
+		m := PackDirent(fc.Data[n:], &ents[i])
+		if m == 0 {
+			t.Fatalf("entry %d does not fit", i)
+		}
+		n += m
+	}
+	SetRreaddirCount(fc, uint32(n))
+
+	rc, err := unpack(t, "Rreaddir", fc.Pkt, false)
+	if err != nil {
+		t.Fatalf("Unpack: %v", err)
+	}
+	if rc.Type != Rreaddir || int(rc.Count) != n {
+		t.Fatalf("got %v, want Rreaddir with %d bytes", rc, n)
+	}
+
+	b := rc.Data
+	for i := range ents {
+		var d *Dirent
+		if d, b, err = UnpackDirent(b); err != nil {
+			t.Fatalf("entry %d: %v", i, err)
+		}
+		if *d != ents[i] {
+			t.Errorf("entry %d: got %+v, want %+v", i, *d, ents[i])
+		}
+	}
+	if len(b) != 0 {
+		t.Errorf("%d bytes left after the entries", len(b))
+	}
+
+	// An entry is written whole or not at all, and read whole or not
+	// at all.
+	buf := make([]byte, 64)
+	need := PackDirent(buf, &ents[1])
+	if PackDirent(buf[:need-1], &ents[1]) != 0 {
+		t.Errorf("PackDirent wrote an entry into %d bytes, which needs %d", need-1, need)
+	}
+	for i := 0; i < need; i++ {
+		if _, _, err := UnpackDirent(buf[:i]); err == nil {
+			t.Errorf("UnpackDirent accepted %d of %d bytes", i, need)
 		}
 	}
 }

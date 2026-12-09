@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 // The p9 package provides the definitions and functions used to implement
-// the 9P2000 protocol.
+// the 9P2000 protocol and its 9P2000.u and 9P2000.L dialects.
 package ninep
 
 import (
@@ -42,6 +42,156 @@ const (
 	Twstat
 	Rwstat
 	Tlast
+)
+
+// 9P2000.L message types. A failed 9P2000.L request is answered with
+// Rlerror; Tlerror is never sent.
+const (
+	Tlerror      = 6
+	Rlerror      = 7
+	Tstatfs      = 8
+	Rstatfs      = 9
+	Tlopen       = 12
+	Rlopen       = 13
+	Tlcreate     = 14
+	Rlcreate     = 15
+	Tsymlink     = 16
+	Rsymlink     = 17
+	Tmknod       = 18
+	Rmknod       = 19
+	Trename      = 20
+	Rrename      = 21
+	Treadlink    = 22
+	Rreadlink    = 23
+	Tgetattr     = 24
+	Rgetattr     = 25
+	Tsetattr     = 26
+	Rsetattr     = 27
+	Txattrwalk   = 30
+	Rxattrwalk   = 31
+	Txattrcreate = 32
+	Rxattrcreate = 33
+	Treaddir     = 40
+	Rreaddir     = 41
+	Tfsync       = 50
+	Rfsync       = 51
+	Tlock        = 52
+	Rlock        = 53
+	Tgetlock     = 54
+	Rgetlock     = 55
+	Tlink        = 70
+	Rlink        = 71
+	Tmkdir       = 72
+	Rmkdir       = 73
+	Trenameat    = 74
+	Rrenameat    = 75
+	Tunlinkat    = 76
+	Runlinkat    = 77
+)
+
+// Flags in Tlopen and Tlcreate (9P2000.L). They are Linux's open flags
+// with their generic values, whatever the architecture of either side.
+const (
+	LORDONLY    = 00000000
+	LOWRONLY    = 00000001
+	LORDWR      = 00000002
+	LONOACCESS  = 00000003
+	LOACCMODE   = 00000003 // mask for the access mode
+	LOCREATE    = 00000100
+	LOEXCL      = 00000200
+	LONOCTTY    = 00000400
+	LOTRUNC     = 00001000
+	LOAPPEND    = 00002000
+	LONONBLOCK  = 00004000
+	LODSYNC     = 00010000
+	LOFASYNC    = 00020000
+	LODIRECT    = 00040000
+	LOLARGEFILE = 00100000
+	LODIRECTORY = 00200000
+	LONOFOLLOW  = 00400000
+	LONOATIME   = 01000000
+	LOCLOEXEC   = 02000000
+	LOSYNC      = 04000000
+)
+
+// Flags in Tunlinkat (9P2000.L)
+const (
+	ATREMOVEDIR = 0x200 // remove a directory, as rmdir does
+)
+
+// Flags in Txattrcreate (9P2000.L)
+const (
+	XATTRCREATE  = 1 // fail if the attribute exists
+	XATTRREPLACE = 2 // fail if the attribute does not exist
+)
+
+// Attributes requested in Tgetattr and returned as valid in Rgetattr
+// (9P2000.L)
+const (
+	GAMODE        = 0x00000001
+	GANLINK       = 0x00000002
+	GAUID         = 0x00000004
+	GAGID         = 0x00000008
+	GARDEV        = 0x00000010
+	GAATIME       = 0x00000020
+	GAMTIME       = 0x00000040
+	GACTIME       = 0x00000080
+	GAINO         = 0x00000100
+	GASIZE        = 0x00000200
+	GABLOCKS      = 0x00000400
+	GABTIME       = 0x00000800
+	GAGEN         = 0x00001000
+	GADATAVERSION = 0x00002000
+	GABASIC       = 0x000007ff // mode through blocks
+	GAALL         = 0x00003fff
+)
+
+// Attributes to change in Tsetattr (9P2000.L). SAATIME and SAMTIME
+// without SAATIMESET and SAMTIMESET set the time to the server's present
+// time; with them, to the time the request carries.
+const (
+	SAMODE     = 0x00000001
+	SAUID      = 0x00000002
+	SAGID      = 0x00000004
+	SASIZE     = 0x00000008
+	SAATIME    = 0x00000010
+	SAMTIME    = 0x00000020
+	SACTIME    = 0x00000040
+	SAATIMESET = 0x00000080
+	SAMTIMESET = 0x00000100
+)
+
+// Lock types in Tlock, Tgetlock and Rgetlock (9P2000.L)
+const (
+	LTRDLCK = 0
+	LTWRLCK = 1
+	LTUNLCK = 2
+)
+
+// Lock flags in Tlock (9P2000.L)
+const (
+	LFBLOCK   = 1 // the client will wait for the lock
+	LFRECLAIM = 2
+)
+
+// Lock status in Rlock (9P2000.L)
+const (
+	LSSUCCESS = 0
+	LSBLOCKED = 1 // the lock is held by someone else; the client may retry
+	LSERROR   = 2
+	LSGRACE   = 3
+)
+
+// Directory entry types in Rreaddir (9P2000.L): Linux's DT_* values
+const (
+	DTUNKNOWN = 0
+	DTFIFO    = 1
+	DTCHR     = 2
+	DTDIR     = 4
+	DTBLK     = 6
+	DTREG     = 8
+	DTLNK     = 10
+	DTSOCK    = 12
 )
 
 const (
@@ -179,8 +329,101 @@ type Fcall struct {
 	Ext      string // special file description, 9P2000.u only (used by Tcreate)
 	Unamenum uint32 // user ID, 9P2000.u only (used by Tauth, Tattach)
 
+	/* 9P2000.L extensions. Errornum carries Rlerror's errno; Perm carries
+	   the Linux mode of Tlcreate, Tmknod and Tmkdir; Fid names the
+	   directory in Tlcreate, Tsymlink, Tmknod, Tmkdir and Tunlinkat. */
+	Flags      uint32  // LO* open flags (Tlopen, Tlcreate), XATTR* (Txattrcreate), ATREMOVEDIR (Tunlinkat)
+	Ngid       uint32  // group of the new file (Tlcreate, Tsymlink, Tmknod, Tmkdir)
+	Major      uint32  // device major number (Tmknod)
+	Minor      uint32  // device minor number (Tmknod)
+	Target     string  // symlink target (Tsymlink, Rreadlink)
+	Dfid       uint32  // directory that receives the new name (Trename, Tlink, Trenameat)
+	Oldname    string  // name to rename (Trenameat); Name is the new one
+	Mask       uint64  // GA* attributes requested (Tgetattr)
+	Attr       Attr    // file attributes (Rgetattr)
+	SetAttr    SetAttr // attributes to change (Tsetattr)
+	Statfs     Statfs  // file system status (Rstatfs)
+	AttrSize   uint64  // size of the extended attribute value (Rxattrwalk, Txattrcreate)
+	Lock       Lock    // byte-range lock (Tlock, Tgetlock, Rgetlock)
+	LockStatus uint8   // LS* outcome of a lock request (Rlock)
+	Datasync   uint32  // non-zero to sync only the data (Tfsync)
+
 	Pkt []uint8 // raw packet data
 	Buf []uint8 // buffer to put the raw data in
+}
+
+// Timespec is a time in seconds and nanoseconds since the Unix epoch.
+type Timespec struct {
+	Sec  uint64
+	Nsec uint64
+}
+
+// Attr holds a file's attributes as Rgetattr carries them (9P2000.L).
+// Valid holds the GA* bits of the fields the server filled in.
+type Attr struct {
+	Valid       uint64
+	Qid         Qid
+	Mode        uint32 // Unix mode: file type and permission bits
+	Uid         uint32
+	Gid         uint32
+	Nlink       uint64
+	Rdev        uint64
+	Size        uint64
+	Blksize     uint64
+	Blocks      uint64
+	Atime       Timespec
+	Mtime       Timespec
+	Ctime       Timespec
+	Btime       Timespec
+	Gen         uint64
+	DataVersion uint64
+}
+
+// SetAttr holds the attributes Tsetattr changes (9P2000.L). Valid holds
+// the SA* bits of the fields to change; the others are ignored.
+type SetAttr struct {
+	Valid uint32
+	Mode  uint32 // permission bits
+	Uid   uint32
+	Gid   uint32
+	Size  uint64
+	Atime Timespec
+	Mtime Timespec
+}
+
+// Statfs describes a file system as Rstatfs carries it (9P2000.L), in the
+// terms of Linux's statfs(2).
+type Statfs struct {
+	Type    uint32
+	Bsize   uint32
+	Blocks  uint64
+	Bfree   uint64
+	Bavail  uint64
+	Files   uint64
+	Ffree   uint64
+	Fsid    uint64
+	Namelen uint32
+}
+
+// Lock describes a byte-range lock in Tlock, Tgetlock and Rgetlock
+// (9P2000.L). Flags is carried only by Tlock.
+type Lock struct {
+	Type     uint8  // LT*
+	Flags    uint32 // LF*
+	Start    uint64
+	Length   uint64 // 0 means to the end of the file
+	ProcID   uint32
+	ClientID string
+}
+
+// Dirent is a directory entry as Rreaddir carries it (9P2000.L). Offset
+// is the server's position after the entry: a Treaddir from it continues
+// with the next one.
+type Dirent struct {
+	Qid    Qid
+	Offset uint64
+	Type   uint8 // DT*
+	Name   string
 }
 
 // Interface for accessing users and groups
@@ -281,6 +524,11 @@ func (d *decoder) count(min int) int {
 		return 0
 	}
 	return n
+}
+
+func (d *decoder) timespec(ts *Timespec) {
+	ts.Sec = d.u64()
+	ts.Nsec = d.u64()
 }
 
 func (d *decoder) qid(qid *Qid) {
