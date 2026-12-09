@@ -22,6 +22,20 @@ func LinuxErrno(e syscall.Errno) uint32 {
 	return EIO
 }
 
+// HostErrno returns the host's errno for the Linux errno e, or 0 if the
+// host has none.
+func HostErrno(e uint32) syscall.Errno {
+	if d, ok := linuxToDarwin[e]; ok {
+		return d
+	}
+
+	if e >= 1 && e <= uint32(syscall.ERANGE) && e != 11 {
+		return syscall.Errno(e)
+	}
+
+	return 0
+}
+
 // The errnos whose numbers differ, with the Linux number of each. The
 // table is npfs's (libnpfs/sys-Darwin.c).
 var darwinToLinux = map[syscall.Errno]uint32{
@@ -99,3 +113,21 @@ var darwinToLinux = map[syscall.Errno]uint32{
 	syscall.ENOPOLICY:       EINVAL,
 	syscall.Errno(106):      105, // EQFULL, output queue full, which syscall names only for arm64: ENOBUFS
 }
+
+// linuxToDarwin inverts darwinToLinux for the Linux errnos Darwin numbers
+// differently. Where several Darwin errnos share a Linux one, the one
+// that means what Linux's does stands for it.
+var linuxToDarwin = func() map[uint32]syscall.Errno {
+	m := make(map[uint32]syscall.Errno)
+	for d, l := range darwinToLinux {
+		if l > uint32(syscall.ERANGE) || l == 11 {
+			m[l] = d
+		}
+	}
+
+	m[11] = syscall.EAGAIN   // not EPROCLIM
+	m[61] = syscall.ENOATTR  // not ENODATA: Linux's getxattr says ENODATA
+	m[95] = syscall.ENOTSUP  // not EOPNOTSUPP, which Darwin keeps for sockets
+	m[105] = syscall.ENOBUFS // not EQFULL
+	return m
+}()

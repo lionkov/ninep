@@ -31,3 +31,23 @@ func TestLinuxErrnoDarwin(t *testing.T) {
 		}
 	}
 }
+
+func TestHostErrnoDarwin(t *testing.T) {
+	for _, c := range []struct {
+		linux  uint32
+		darwin syscall.Errno
+	}{
+		{1, syscall.EPERM},
+		{11, syscall.EAGAIN},
+		{35, syscall.EDEADLK},
+		{39, syscall.ENOTEMPTY},
+		{61, syscall.ENOATTR},
+		{95, syscall.ENOTSUP},
+		{105, syscall.ENOBUFS},
+		{9999, 0},
+	} {
+		if got := HostErrno(c.linux); got != c.darwin {
+			t.Errorf("HostErrno(%d) = %d %v, want %d %v", c.linux, got, got, c.darwin, c.darwin)
+		}
+	}
+}

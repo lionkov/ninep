@@ -3,7 +3,10 @@
 // license that can be found in the LICENSE file.
 
 // The clnt package provides definitions and functions used to implement
-// a 9P2000 file client.
+// a 9P2000 file client. It speaks the 9P2000.u and 9P2000.L dialects too:
+// the low-level methods of a dialect's messages are the server's to
+// accept or refuse, and the high-level ones (FOpen, FCreate, FStat,
+// FSync, and File's) use the dialect the client speaks.
 package clnt
 
 import (
@@ -36,6 +39,7 @@ type Clnt struct {
 	Debuglevel int    // =0 don't print anything, >0 print Fcalls, >1 print raw packets
 	Msize      uint32 // Maximum size of the 9P messages
 	Dotu       bool   // If true, 9P2000.u protocol is spoken
+	Dotl       bool   // If true, 9P2000.L protocol is spoken
 	Root       *Fid   // Fid that points to the rood directory
 	Id         string // Used when printing debug messages
 	Log        *ninep.Logger
@@ -72,7 +76,11 @@ type Fid struct {
 // interface.
 type File struct {
 	fid    *Fid
-	offset uint64
+	offset uint64 // in a 9P2000.L directory, the Offset of the last entry read
+
+	// For a 9P2000.L directory, an unopened clone of fid, from which
+	// Readdir walks to the entries: an open fid cannot walk.
+	dirfid *Fid
 
 	// The directory entries a read returned beyond those Readdir was
 	// asked for: the next Readdir returns them first.
@@ -195,7 +203,7 @@ func (clnt *Clnt) recv() {
 				break
 			}
 
-			fc, err, fcsize := ninep.Unpack(buf, clnt.Dotu)
+			fc, err, fcsize := ninep.Unpack(buf, clnt.Dotu || clnt.Dotl)
 			clnt.Lock()
 			if err != nil {
 				clnt.err = err
@@ -260,12 +268,13 @@ func (clnt *Clnt) recv() {
 			clnt.Unlock()
 
 			if r.Tc.Type != r.Rc.Type-1 {
-				if r.Rc.Type != ninep.Rerror {
+				switch {
+				case r.Rc.Type == ninep.Rlerror:
+					r.Err = lerror(r.Rc.Errornum)
+				case r.Rc.Type != ninep.Rerror:
 					r.Err = &ninep.Error{"invalid response", ninep.EINVAL}
-				} else {
-					if r.Err == nil {
-						r.Err = &ninep.Error{r.Rc.Error, r.Rc.Errornum}
-					}
+				case r.Err == nil:
+					r.Err = &ninep.Error{r.Rc.Error, r.Rc.Errornum}
 				}
 			}
 
@@ -403,19 +412,43 @@ func NewClnt(c net.Conn, msize uint32, dotu bool) *Clnt {
 	return clnt
 }
 
+// lerror returns the error an Rlerror reports: errno, which is Linux's,
+// and the host's description of it.
+func lerror(errno uint32) *ninep.Error {
+	text := fmt.Sprintf("errno %d", errno)
+	if e := ninep.HostErrno(errno); e != 0 {
+		text = e.Error()
+	}
+	return &ninep.Error{Err: text, Errornum: errno}
+}
+
 // Establishes a new socket connection to the 9P server and creates
-// a client object for it. Negotiates the dialect and msize for the
-// connection. Returns a Clnt object, or Error.
+// a client object for it. Negotiates the dialect, 9P2000.u if dotu is
+// true, and msize for the connection. Returns a Clnt object, or Error.
 func Connect(c net.Conn, msize uint32, dotu bool) (*Clnt, error) {
-	clnt := NewClnt(c, msize, dotu)
 	ver := "9P2000"
-	if clnt.Dotu {
+	if dotu {
 		ver = "9P2000.u"
 	}
+	return ConnectVersion(c, msize, ver)
+}
 
-	clntmsize := atomic.LoadUint32(&clnt.Msize)
-	tc := ninep.NewFcall(clntmsize)
-	err := ninep.PackTversion(tc, clntmsize, ver)
+// ConnectVersion creates a client that speaks to the 9P server at the
+// other end of c, asking for the dialect version, "9P2000", "9P2000.u" or
+// "9P2000.L", and messages of msize bytes. The client speaks what the
+// server answers, which is no more than it asked for: Dotu or Dotl says
+// which dialect, and Msize the size. Returns the client, or an Error if
+// the server speaks none of the dialects up to version.
+func ConnectVersion(c net.Conn, msize uint32, version string) (*Clnt, error) {
+	switch version {
+	case "9P2000", "9P2000.u", "9P2000.L":
+	default:
+		return nil, &ninep.Error{Err: fmt.Sprintf("unknown version %q", version), Errornum: ninep.EINVAL}
+	}
+
+	clnt := NewClnt(c, msize, false)
+	tc := ninep.NewFcall(msize)
+	err := ninep.PackTversion(tc, msize, version)
 	if err != nil {
 		return nil, err
 	}
@@ -429,8 +462,26 @@ func Connect(c net.Conn, msize uint32, dotu bool) (*Clnt, error) {
 		atomic.StoreUint32(&clnt.Msize, rc.Msize)
 	}
 
-	clnt.Dotu = rc.Version == "9P2000.u" && clnt.Dotu
+	switch {
+	case rc.Version == version:
+	case rc.Version == "9P2000":
+	case rc.Version == "9P2000.u" && version == "9P2000.L":
+	default:
+		clnt.Unmount()
+		return nil, &ninep.Error{Err: fmt.Sprintf("server speaks %q, not %q", rc.Version, version), Errornum: ninep.EINVAL}
+	}
+	clnt.Dotu = rc.Version == "9P2000.u"
+	clnt.Dotl = rc.Version == "9P2000.L"
 	return clnt, nil
+}
+
+// iounit returns the largest count a read or a write of a file opened with
+// the iounit n may carry.
+func (clnt *Clnt) iounit(n uint32) uint32 {
+	if max := clnt.Msize - ninep.IOHDRSZ; n == 0 || n > max {
+		return max
+	}
+	return n
 }
 
 // Creates a new Fid object for the client

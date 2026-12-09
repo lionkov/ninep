@@ -54,7 +54,7 @@ func (tag *Tag) reqproc() {
 		case r := <-tag.respchan:
 			rc := r.Rc
 			fid := r.fid
-			err := r.Rc.Type == ninep.Rerror
+			err := r.Rc.Type == ninep.Rerror || r.Rc.Type == ninep.Rlerror
 
 			switch r.Tc.Type {
 			case ninep.Tauth:
@@ -101,7 +101,7 @@ func (tag *Tag) reqproc() {
 func (tag *Tag) Auth(afid *Fid, user ninep.User, aname string) error {
 	req := tag.reqAlloc()
 	req.fid = afid
-	err := ninep.PackTauth(req.Tc, afid.Fid, user.Name(), aname, uint32(user.Id()), tag.clnt.Dotu)
+	err := ninep.PackTauth(req.Tc, afid.Fid, user.Name(), aname, uint32(user.Id()), tag.clnt.Dotu || tag.clnt.Dotl)
 	if err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ func (tag *Tag) Attach(fid, afid *Fid, user ninep.User, aname string) error {
 
 	req := tag.reqAlloc()
 	req.fid = fid
-	err := ninep.PackTattach(req.Tc, fid.Fid, afno, user.Name(), aname, uint32(user.Id()), tag.clnt.Dotu)
+	err := ninep.PackTattach(req.Tc, fid.Fid, afno, user.Name(), aname, uint32(user.Id()), tag.clnt.Dotu || tag.clnt.Dotl)
 	if err != nil {
 		return err
 	}

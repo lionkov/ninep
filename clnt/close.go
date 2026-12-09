@@ -6,13 +6,11 @@ package clnt
 
 import "github.com/lionkov/ninep"
 
-// Clunks a fid. Returns nil if successful.
+// Clunks a fid. Returns nil if successful. The fid is gone either way.
 func (clnt *Clnt) Clunk(fid *Fid) (err error) {
-	err = nil
 	if fid.walked {
 		tc := clnt.NewFcall()
-		err := ninep.PackTclunk(tc, fid.Fid)
-		if err != nil {
+		if err = ninep.PackTclunk(tc, fid.Fid); err != nil {
 			return err
 		}
 
@@ -22,11 +20,16 @@ func (clnt *Clnt) Clunk(fid *Fid) (err error) {
 	clnt.fidpool.putId(fid.Fid)
 	fid.walked = false
 	fid.Fid = ninep.NOFID
-	return
+	return err
 }
 
 // Closes a file. Returns nil if successful.
 func (file *File) Close() error {
 	// Should we cancel all pending requests for the File
-	return file.fid.Clnt.Clunk(file.fid)
+	clnt := file.fid.Clnt
+	err := clnt.Clunk(file.fid)
+	if file.dirfid != nil {
+		clnt.Clunk(file.dirfid)
+	}
+	return err
 }

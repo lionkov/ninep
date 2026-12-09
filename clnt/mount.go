@@ -14,7 +14,7 @@ import (
 func (clnt *Clnt) Auth(user ninep.User, aname string) (*Fid, error) {
 	fid := clnt.FidAlloc()
 	tc := clnt.NewFcall()
-	err := ninep.PackTauth(tc, fid.Fid, user.Name(), aname, uint32(user.Id()), clnt.Dotu)
+	err := ninep.PackTauth(tc, fid.Fid, user.Name(), aname, uint32(user.Id()), clnt.Dotu || clnt.Dotl)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func (clnt *Clnt) Attach(afid *Fid, user ninep.User, aname string) (*Fid, error)
 
 	fid := clnt.FidAlloc()
 	tc := clnt.NewFcall()
-	err := ninep.PackTattach(tc, fid.Fid, afno, user.Name(), aname, uint32(user.Id()), clnt.Dotu)
+	err := ninep.PackTattach(tc, fid.Fid, afno, user.Name(), aname, uint32(user.Id()), clnt.Dotu || clnt.Dotl)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +71,17 @@ func Mount(ntype, addr, aname string, msize uint32, user ninep.User) (*Clnt, err
 	return MountConn(c, aname, msize, user)
 }
 
+// MountConn connects to the file server at the other end of c, speaking
+// 9P2000.u if it does, and attaches to it as the specified user.
 func MountConn(c net.Conn, aname string, msize uint32, user ninep.User) (*Clnt, error) {
-	clnt, err := Connect(c, msize+ninep.IOHDRSZ, true)
+	return MountConnVersion(c, aname, msize, user, "9P2000.u")
+}
+
+// MountConnVersion connects to the file server at the other end of c,
+// speaking the dialect version if the server does (see ConnectVersion),
+// and attaches to it as the specified user.
+func MountConnVersion(c net.Conn, aname string, msize uint32, user ninep.User, version string) (*Clnt, error) {
+	clnt, err := ConnectVersion(c, msize+ninep.IOHDRSZ, version)
 	if err != nil {
 		return nil, err
 	}

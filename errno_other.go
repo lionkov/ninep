@@ -19,3 +19,14 @@ func LinuxErrno(e syscall.Errno) uint32 {
 
 	return EIO
 }
+
+// HostErrno returns the host's errno for the Linux errno e, or 0 if the
+// host has none: without a table for this system, only 1 through 34
+// except 11 have one.
+func HostErrno(e uint32) syscall.Errno {
+	if e >= 1 && e <= 34 && e != 11 {
+		return syscall.Errno(e)
+	}
+
+	return 0
+}

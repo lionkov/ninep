@@ -44,11 +44,11 @@ func (f *File) Seek(offset int64, whence int) (int64, error) {
 			return 0, Eisdir
 		}
 
-		dir, err := f.fid.Clnt.Stat(f.fid)
+		size, err := f.fid.Clnt.size(f.fid)
 		if err != nil {
 			return 0, &ninep.Error{"stat error in seek: " + err.Error(), ninep.EIO}
 		}
-		off = int64(dir.Length) + offset
+		off = int64(size) + offset
 
 	default:
 		return 0, &ninep.Error{"bad whence in seek", ninep.EIO}

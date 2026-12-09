@@ -13,6 +13,13 @@ longer string gets a length prefix that disagrees with its contents, and
 the receiver misreads the rest of the message. The Pack functions should
 refuse such a string.
 
+### Errnos are mistranslated on Windows
+
+`LinuxErrno` and `HostErrno` take 1 through 34, except 11, to be the
+same errno on every system but Linux and Darwin. That holds for the Unix
+systems, but a Windows `syscall.Errno` is a Windows error code, whose
+numbers mean other things.
+
 ## Server (package srv)
 
 ### Tversion does not free the connection's fids
@@ -58,6 +65,17 @@ onto its name, names whatever later takes that name, or nothing. Only an
 open fid keeps its file, through its descriptor, and only for the
 requests that use the descriptor: reads, writes, Tstat, Tgetattr, and
 Tsetattr except of the times.
+
+## Client (package clnt)
+
+### The Tag API is broken
+
+Every request a `Tag` sends carries the tag's one tag, so it cannot have
+two requests outstanding, which is what it is for. In `Tag.reqproc` the
+`Topen` and `Tclunk` cases have empty bodies (Go cases do not fall
+through), so an Ropen leaves the fid's qid and iounit unset and a clunk
+never returns the fid to the pool; and when the connection fails the
+request has no reply, which `reqproc` dereferences.
 
 ## Tests and tooling
 

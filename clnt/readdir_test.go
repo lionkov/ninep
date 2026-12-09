@@ -19,12 +19,18 @@ import (
 // mountUfs starts a ufs server exporting root and mounts it as the
 // current user, speaking 9P2000.u.
 func mountUfs(t *testing.T, root string) *Clnt {
+	return mountVersion(t, &ufs.Ufs{Root: root}, "9P2000.u")
+}
+
+// mountVersion starts u, which speaks 9P2000.u and whatever else its
+// fields say, and mounts it as the current user asking for the dialect
+// version.
+func mountVersion(t *testing.T, u *ufs.Ufs, version string) *Clnt {
 	user := ninep.OsUsers.Uid2User(os.Geteuid())
 	if user == nil {
 		t.Skip("cannot look up the current user")
 	}
 
-	u := &ufs.Ufs{Root: root}
 	u.Id = "ufs"
 	u.Dotu = true
 	u.Msize = 8192 + ninep.IOHDRSZ
@@ -34,9 +40,9 @@ func mountUfs(t *testing.T, root string) *Clnt {
 
 	sconn, cconn := net.Pipe()
 	u.NewConn(sconn)
-	c, err := MountConn(cconn, "", 8192, user)
+	c, err := MountConnVersion(cconn, "", 8192, user, version)
 	if err != nil {
-		t.Fatalf("MountConn: %v", err)
+		t.Fatalf("MountConnVersion: %v", err)
 	}
 	t.Cleanup(c.Unmount)
 	return c
