@@ -34,8 +34,9 @@ func testTree(t *testing.T) (dir, root string) {
 	return dir, root
 }
 
-// connect starts a server exporting root and connects a client to it.
-func connect(t *testing.T, root string) (*clnt.Clnt, ninep.User) {
+// connect starts a server exporting root and connects a client to it,
+// speaking 9P2000.u if dotu is true.
+func connect(t *testing.T, root string, dotu ...bool) (*clnt.Clnt, ninep.User) {
 	user := ninep.OsUsers.Uid2User(os.Geteuid())
 	if user == nil {
 		t.Skip("cannot look up the current user")
@@ -44,13 +45,14 @@ func connect(t *testing.T, root string) (*clnt.Clnt, ninep.User) {
 	u := new(Ufs)
 	u.Id = "ufs"
 	u.Root = root
+	u.Dotu = len(dotu) > 0 && dotu[0]
 	if !u.Start(u) {
 		t.Fatal("Start failed")
 	}
 
 	sconn, cconn := net.Pipe()
 	u.NewConn(sconn)
-	c, err := clnt.Connect(cconn, 8192+ninep.IOHDRSZ, false)
+	c, err := clnt.Connect(cconn, 8192+ninep.IOHDRSZ, u.Dotu)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -146,5 +148,32 @@ func TestShortWalkLeavesFid(t *testing.T) {
 
 	if qids, err := c.Walk(rootfid, c.FidAlloc(), []string{"sub"}); err != nil || len(qids) != 1 {
 		t.Errorf("walk sub from the root fid afterwards: got %v, %v", qids, err)
+	}
+}
+
+// A failure's errno reaches a 9P2000.u client, not EIO.
+func TestErrnoReachesClient(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root is not refused by a directory's permissions")
+	}
+
+	_, root := testTree(t)
+	ro := filepath.Join(root, "ro")
+	if err := os.Mkdir(ro, 0555); err != nil {
+		t.Fatal(err)
+	}
+	c, user := connect(t, root, true)
+	if !c.Dotu {
+		t.Fatal("did not negotiate 9P2000.u")
+	}
+	rootfid := attach(t, c, user, "")
+
+	fid := c.FidAlloc()
+	if _, err := c.Walk(rootfid, fid, []string{"ro"}); err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	err := c.Create(fid, "file", 0644, ninep.OWRITE, "")
+	if e, ok := err.(*ninep.Error); !ok || e.Errornum != ninep.EACCES {
+		t.Fatalf("create in a read-only directory: got %v, want errno %d", err, ninep.EACCES)
 	}
 }

@@ -5,6 +5,7 @@
 package ufs
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -42,17 +43,16 @@ type Ufs struct {
 var root = flag.String("root", "/", "root filesystem")
 var Enoent = &ninep.Error{"file not found", ninep.ENOENT}
 
+// toError makes err a *ninep.Error whose errno is the Linux number of the
+// syscall.Errno err wraps, or EIO if it wraps none.
 func toError(err error) *ninep.Error {
-	var ecode uint32
-
-	ename := err.Error()
-	if e, ok := err.(syscall.Errno); ok {
-		ecode = uint32(e)
-	} else {
-		ecode = ninep.EIO
+	ecode := uint32(ninep.EIO)
+	var e syscall.Errno
+	if errors.As(err, &e) {
+		ecode = ninep.LinuxErrno(e)
 	}
 
-	return &ninep.Error{ename, ecode}
+	return &ninep.Error{err.Error(), ecode}
 }
 
 // IsBlock reports if the file is a block device

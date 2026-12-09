@@ -4,21 +4,37 @@
 
 package srv
 
-import "fmt"
-import "github.com/lionkov/ninep"
+import (
+	"errors"
+	"fmt"
+	"syscall"
 
-// Respond to the request with Rerror message
+	"github.com/lionkov/ninep"
+)
+
+// Respond to the request with Rerror message. The errno is the Errornum
+// of a *ninep.Error, which is Linux's, or the Linux number of a
+// syscall.Errno that err wraps, as the os package's errors do; any other
+// error is EIO.
 func (req *Req) RespondError(err interface{}) {
+	ename, errno := errorParts(err)
+	ninep.PackRerror(req.Rc, ename, errno, req.Conn.Dotu)
+	req.Respond()
+}
+
+func errorParts(err interface{}) (ename string, errno uint32) {
 	switch e := err.(type) {
 	case *ninep.Error:
-		ninep.PackRerror(req.Rc, e.Err, uint32(e.Errornum), req.Conn.Dotu)
+		return e.Err, e.Errornum
 	case error:
-		ninep.PackRerror(req.Rc, e.Error(), uint32(ninep.EIO), req.Conn.Dotu)
+		var en syscall.Errno
+		if errors.As(e, &en) {
+			return e.Error(), ninep.LinuxErrno(en)
+		}
+		return e.Error(), ninep.EIO
 	default:
-		ninep.PackRerror(req.Rc, fmt.Sprintf("%v", e), uint32(ninep.EIO), req.Conn.Dotu)
+		return fmt.Sprintf("%v", e), ninep.EIO
 	}
-
-	req.Respond()
 }
 
 // Respond to the request with Rversion message

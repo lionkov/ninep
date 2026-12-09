@@ -27,12 +27,6 @@ session's fids stay valid in the new one.
 `Srv.version` replies "9P2000" to every string it does not recognise. A
 version string that does not begin with "9P2000" should get "unknown".
 
-### Wrapped errnos are reported as EIO
-
-`Req.RespondError` takes the errno from a `*ninep.Error` only. Any other
-error becomes EIO, even one that wraps a `syscall.Errno`, such as the
-`*os.PathError` that the `os` package returns.
-
 ### Every connection allocates eight times the server's msize
 
 `Conn.recv` allocates a buffer of `8 * Msize` before the client has

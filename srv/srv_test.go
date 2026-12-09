@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,6 +45,7 @@ func (*testOps) Wstat(req *Req)    { req.RespondError(Eperm) }
 type testClient struct {
 	t    *testing.T
 	conn net.Conn
+	dotu bool // decode as 9P2000.u, or as 9P2000.L, does
 }
 
 // startTestServer starts a server with ops, connects to it, and completes
@@ -71,16 +73,26 @@ func connectTestClient(t *testing.T, s *Srv) *testClient {
 	cconn.SetDeadline(time.Now().Add(testTimeout))
 	s.NewConn(sconn)
 
-	return &testClient{t, cconn}
+	return &testClient{t: t, conn: cconn}
 }
 
 func (c *testClient) version() {
+	c.negotiate("9P2000")
+}
+
+// negotiate sends a Tversion asking for ver and returns the version the
+// server answered, which the client then decodes with.
+func (c *testClient) negotiate(ver string) string {
 	c.send(ninep.NOTAG, func(fc *ninep.Fcall) error {
-		return ninep.PackTversion(fc, 8192, "9P2000")
+		return ninep.PackTversion(fc, 8192, ver)
 	})
-	if rc := c.recv(); rc.Type != ninep.Rversion {
+	rc := c.recv()
+	if rc.Type != ninep.Rversion {
 		c.t.Fatalf("got %v, want Rversion", rc)
 	}
+
+	c.dotu = rc.Version == "9P2000.u" || rc.Version == "9P2000.L"
+	return rc.Version
 }
 
 func (c *testClient) send(tag uint16, pack func(*ninep.Fcall) error) {
@@ -103,7 +115,7 @@ func (c *testClient) recv() *ninep.Fcall {
 	if _, err := io.ReadFull(c.conn, buf[4:sz]); err != nil {
 		c.t.Fatalf("read message: %v", err)
 	}
-	fc, err, _ := ninep.Unpack(buf[:sz], false)
+	fc, err, _ := ninep.Unpack(buf[:sz], c.dotu)
 	if err != nil {
 		c.t.Fatalf("unpack: %v", err)
 	}
@@ -372,6 +384,32 @@ func TestFlushedClunkKeepsFid(t *testing.T) {
 
 	if conn.FidGet(1) == nil {
 		t.Errorf("the flushed Tclunk freed its fid")
+	}
+}
+
+// The errno of an error the os package returns reaches the client, not
+// EIO.
+func TestRespondErrorWrappedErrno(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	ops := newTestOps()
+	s := newTestServer(t, ops)
+	s.Dotu = true
+	c := connectTestClient(t, s)
+	if v := c.negotiate("9P2000.u"); v != "9P2000.u" {
+		t.Fatalf("negotiated %q, want 9P2000.u", v)
+	}
+
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, true)
+	})
+	err := &os.PathError{Op: "open", Path: "x", Err: syscall.ENOENT}
+	waitReq(t, ops.attached, "Tattach").RespondError(err)
+	if rc := c.recv(); rc.Type != ninep.Rerror || rc.Errornum != ninep.ENOENT || rc.Error != err.Error() {
+		t.Fatalf("got %v, want Rerror %q with errno %d", rc, err.Error(), ninep.ENOENT)
 	}
 }
 
