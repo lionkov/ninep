@@ -5,6 +5,8 @@
 package nullfs
 
 import (
+	"sort"
+
 	"github.com/lionkov/ninep"
 	"github.com/lionkov/ninep/srv"
 )
@@ -39,7 +41,21 @@ var (
 	}
 	// Verify that we correctly implement ReqOps
 	_ = srv.ReqOps(&NullFS{})
+
+	// dirNames holds the names in dirQids in a fixed order. A directory
+	// read at a nonzero offset continues an earlier one, so every read
+	// must lay out the entries the same way.
+	dirNames = sortedNames(dirQids)
 )
+
+func sortedNames(m map[string]*ninep.Qid) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 func (f *NullFS) Read(r *srv.Req) {
 	var count int
@@ -47,44 +63,61 @@ func (f *NullFS) Read(r *srv.Req) {
 	ninep.InitRread(r.Rc, r.Tc.Count)
 	fid := r.Fid.Aux.(*Fid)
 
-	if fid.Qid.Path == Qroot {
-		var dirents []byte
-		for path, v := range dirQids {
-			d := &ninep.Dir{
-				Qid:  *v,
-				Type: uint16(v.Type),
-				Mode: uint32(v.Type) | v.Version,
-				Name: path,
-				Uid:  "root",
-				Gid:  "root",
-			}
-			b := ninep.PackDir(d, true)
-			dirents = append(dirents, b...)
-			count += len(b)
-		}
-
-		// TODO: put this boilerplate into a helper function.
-		switch {
-		case r.Tc.Offset > uint64(len(dirents)):
-			count = 0
-		case len(dirents[r.Tc.Offset:]) > int(r.Tc.Count):
-			count = int(r.Tc.Count)
-		default:
-			count = len(dirents[r.Tc.Offset:])
-		}
-
-		if count == 0 && int(r.Tc.Offset) < len(dirents) && len(dirents) > 0 {
-			r.RespondError(&ninep.Error{Err: "too small read size for dir entry", Errornum: ninep.EINVAL})
+	switch fid.Qid.Path {
+	case Qroot:
+		var err error
+		if count, err = readDir(r.Rc.Data, r.Tc.Offset, r.Conn.Dotu); err != nil {
+			r.RespondError(err)
 			return
 		}
-		copy(r.Rc.Data, dirents[r.Tc.Offset:int(r.Tc.Offset)+count])
-	} else {
-		if fid.Qid.Path == Qzero {
-			count = int(r.Tc.Count)
+	case Qzero:
+		// The buffer may be recycled from an earlier response.
+		count = int(r.Tc.Count)
+		for i := range r.Rc.Data[:count] {
+			r.Rc.Data[i] = 0
 		}
 	}
 	ninep.SetRreadCount(r.Rc, uint32(count))
 	r.Respond()
+}
+
+// readDir copies into buf the root directory entries that start at offset,
+// as many whole entries as fit, and returns the number of bytes copied.
+// 9P requires a directory read to return whole entries, so offset must be
+// the start of an entry or the end of the directory. The entries are packed
+// in 9P2000.u format if dotu is true.
+func readDir(buf []byte, offset uint64, dotu bool) (int, error) {
+	entries := make([][]byte, len(dirNames))
+	for i, name := range dirNames {
+		q := dirQids[name]
+		entries[i] = ninep.PackDir(&ninep.Dir{
+			Qid:  *q,
+			Type: uint16(q.Type),
+			Mode: uint32(q.Type) | q.Version,
+			Name: name,
+			Uid:  "root",
+			Gid:  "root",
+		}, dotu)
+	}
+
+	i := 0
+	var start uint64
+	for ; i < len(entries) && start < offset; i++ {
+		start += uint64(len(entries[i]))
+	}
+	if start != offset {
+		return 0, srv.Ebadoffset
+	}
+
+	count := 0
+	for ; i < len(entries) && count+len(entries[i]) <= len(buf); i++ {
+		count += copy(buf[count:], entries[i])
+	}
+	if count == 0 && i < len(entries) {
+		return 0, &ninep.Error{Err: "too small read size for dir entry", Errornum: ninep.EINVAL}
+	}
+
+	return count, nil
 }
 
 func (*NullFS) Clunk(req *srv.Req) { req.RespondRclunk() }
@@ -92,9 +125,7 @@ func (*NullFS) Clunk(req *srv.Req) { req.RespondRclunk() }
 // Write handles writes for writeable files and always succeeds.
 // Only the null files has w so we don't bother checking Path.
 func (f *NullFS) Write(r *srv.Req) {
-	var count uint32
-	ninep.SetRreadCount(r.Rc, uint32(count))
-	r.Respond()
+	r.RespondRwrite(r.Tc.Count)
 }
 
 func (f *NullFS) Walk(req *srv.Req) {
@@ -130,7 +161,7 @@ func (f *NullFS) Create(r *srv.Req) {
 }
 
 func (f *NullFS) Open(r *srv.Req) {
-	r.RespondRopen(&r.Tc.Qid, 0)
+	r.RespondRopen(r.Fid.Aux.(*Fid).Qid, 0)
 }
 
 func (f *NullFS) Remove(r *srv.Req) {
@@ -161,7 +192,7 @@ func (*NullFS) Attach(req *srv.Req) {
 		return
 	}
 
-	req.Fid.Aux = &Fid{NullFile: NullFile{Name: "."}}
+	req.Fid.Aux = &Fid{NullFile: NullFile{Name: ".", Qid: dirQids["."]}}
 
 	req.RespondRattach(dirQids["."])
 }
