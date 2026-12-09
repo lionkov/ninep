@@ -33,8 +33,8 @@ func TestLinuxMode(t *testing.T) {
 		}
 	}
 
-	if got := DirMode(SIFDIR | SISVTX | 01777); got != DMDIR|0777 {
-		t.Errorf("DirMode of a sticky directory = %#o, want %#o", got, DMDIR|0777)
+	if got, want := DirMode(SIFDIR|SISVTX|01777), uint32(DMDIR|0777); got != want {
+		t.Errorf("DirMode of a sticky directory = %#o, want %#o", got, want)
 	}
 }
 
