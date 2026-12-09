@@ -535,11 +535,17 @@ func (*Fsrv) Remove(req *Req) {
 	}
 }
 
-// remove removes the file of fid, unless it is a directory that is not
-// empty, through its FRemoveOp. It reports whether it did, and if not it
+// remove removes the file of fid through its FRemoveOp, if the user may
+// write its directory, as 9P2000 requires, and the file is not a
+// directory that holds files. It reports whether it did, and if not it
 // responds with the error.
 func remove(req *Req, fid *FFid) bool {
 	f := fid.F
+	if !f.Parent.CheckPerm(req.Fid.User, ninep.DMWRITE) {
+		req.RespondError(Eperm)
+		return false
+	}
+
 	f.Lock()
 	if f.cfirst != nil {
 		f.Unlock()
@@ -586,10 +592,17 @@ func (*Fsrv) Wstat(req *Req) {
 }
 
 // wstat changes what dir asks of the file of fid through its FWstatOp,
-// and reports whether it did; if not, it responds with the error.
+// and reports whether it did; if not, it responds with the error. A
+// rename needs write permission in the file's directory, as 9P2000
+// requires; FWstatOp decides the rest.
 func wstat(req *Req, fid *FFid, dir *ninep.Dir) bool {
 	wop, ok := (fid.F.Ops).(FWstatOp)
 	if !ok {
+		req.RespondError(Eperm)
+		return false
+	}
+
+	if dir.Name != "" && !fid.F.Parent.CheckPerm(req.Fid.User, ninep.DMWRITE) {
 		req.RespondError(Eperm)
 		return false
 	}

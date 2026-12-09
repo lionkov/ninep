@@ -419,3 +419,33 @@ func equalNames(a, b []string) bool {
 	}
 	return true
 }
+
+// A remove or a rename needs write permission in the directory, in either
+// dialect.
+func TestFsrvRemoveRenameNeedWrite(t *testing.T) {
+	build := func(dir *File, user ninep.User) {
+		ro := newTreeFile(t, dir, "ro", user, ninep.DMDIR|0555)
+		newTreeFile(t, &ro.File, "f", user, 0666)
+	}
+
+	c := startFsrv(t, build)
+	c.walk(1, 2, "ro", "f")
+	d := ninep.NewWstatDir()
+	d.Name = "g"
+	if rc := c.rpc(func(fc *ninep.Fcall) error { return ninep.PackTwstat(fc, 2, d, false) }); rc.Type != ninep.Rerror {
+		t.Errorf("rename in a read-only directory: got %v", rc)
+	}
+	if rc := c.rpc(func(fc *ninep.Fcall) error { return ninep.PackTremove(fc, 2) }); rc.Type != ninep.Rerror {
+		t.Errorf("remove in a read-only directory: got %v", rc)
+	}
+
+	root := new(treeFile)
+	c = startTree(t, "9P2000.L", &root.File, root, build)
+	c.walk(1, 2, "ro")
+	wantRlerror(t, "renameat in a read-only directory", c.rpc(func(fc *ninep.Fcall) error {
+		return ninep.PackTrenameat(fc, 2, "f", 2, "g")
+	}), ninep.EPERM)
+	wantRlerror(t, "unlinkat in a read-only directory", c.rpc(func(fc *ninep.Fcall) error {
+		return ninep.PackTunlinkat(fc, 2, "f", 0)
+	}), ninep.EPERM)
+}
