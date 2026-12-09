@@ -177,3 +177,46 @@ func TestErrnoReachesClient(t *testing.T) {
 		t.Fatalf("create in a read-only directory: got %v, want errno %d", err, ninep.EACCES)
 	}
 }
+
+// A rename moves every fid that names the file, or a file below it, with
+// it: a fid stands for a file, not for a name.
+func TestRenameMovesFids(t *testing.T) {
+	_, root := testTree(t)
+	if err := os.WriteFile(filepath.Join(root, "sub", "f"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	c, user := connect(t, root)
+	rootfid := attach(t, c, user, "")
+
+	walk := func(names ...string) *clnt.Fid {
+		t.Helper()
+		fid := c.FidAlloc()
+		if _, err := c.Walk(rootfid, fid, names); err != nil {
+			t.Fatalf("Walk %q: %v", names, err)
+		}
+		return fid
+	}
+	renamed, other, below := walk("sub"), walk("sub"), walk("sub", "f")
+
+	d := ninep.NewWstatDir()
+	d.Name = "moved"
+	if err := c.Wstat(renamed, d); err != nil {
+		t.Fatalf("Wstat: %v", err)
+	}
+
+	for _, f := range []struct {
+		fid  *clnt.Fid
+		want string
+	}{{renamed, "moved"}, {other, "moved"}, {below, "f"}} {
+		d, err := c.Stat(f.fid)
+		if err != nil {
+			t.Errorf("stat of %q after the rename: %v", f.want, err)
+		} else if d.Name != f.want {
+			t.Errorf("stat after the rename: name %q, want %q", d.Name, f.want)
+		}
+	}
+
+	if _, err := c.Walk(other, c.FidAlloc(), []string{"f"}); err != nil {
+		t.Errorf("walk from another fid of the renamed directory: %v", err)
+	}
+}

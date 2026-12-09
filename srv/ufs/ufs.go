@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,8 +26,12 @@ import (
 )
 
 type Fid struct {
-	path       string
-	root       string // the attached tree's root: ".." does not leave it
+	// mu guards path and root, which a rename of the file, or of a
+	// directory above it, changes while other requests use the fid.
+	mu   sync.Mutex
+	path string
+	root string // the attached tree's root: ".." does not leave it
+
 	file       *os.File
 	dirs       []os.FileInfo
 	diroffset  uint64
@@ -38,6 +43,11 @@ type Fid struct {
 type Ufs struct {
 	srv.Srv
 	Root string
+
+	// Every live Fid, so that a rename can move the paths of those it
+	// affects. A Fid's own lock nests inside fidsMu.
+	fidsMu sync.Mutex
+	fids   map[*Fid]struct{}
 }
 
 var root = flag.String("root", "/", "root filesystem")
@@ -75,10 +85,63 @@ func isChar(d os.FileInfo) bool {
 	return (stat.Mode & syscall.S_IFMT) == syscall.S_IFCHR
 }
 
+// paths returns the fid's path and the root of its tree.
+func (fid *Fid) paths() (p, root string) {
+	fid.mu.Lock()
+	defer fid.mu.Unlock()
+	return fid.path, fid.root
+}
+
+func (fid *Fid) setPath(p string) {
+	fid.mu.Lock()
+	fid.path = p
+	fid.mu.Unlock()
+}
+
+func (u *Ufs) addFid(fid *Fid) {
+	u.fidsMu.Lock()
+	if u.fids == nil {
+		u.fids = make(map[*Fid]struct{})
+	}
+	u.fids[fid] = struct{}{}
+	u.fidsMu.Unlock()
+}
+
+// rename renames the file at from to to, and moves with it every fid that
+// names it or a file below it: a fid stands for a file, not for a name.
+func (u *Ufs) rename(from, to string) error {
+	u.fidsMu.Lock()
+	defer u.fidsMu.Unlock()
+	if err := syscall.Rename(from, to); err != nil {
+		return err
+	}
+
+	for fid := range u.fids {
+		fid.mu.Lock()
+		fid.path = moved(fid.path, from, to)
+		fid.root = moved(fid.root, from, to)
+		fid.mu.Unlock()
+	}
+	return nil
+}
+
+// moved returns p as a rename of from to to leaves it.
+func moved(p, from, to string) string {
+	switch {
+	case p == from:
+		return to
+	case len(p) > len(from) && p[len(from)] == '/' && strings.HasPrefix(p, from):
+		return to + p[len(from):]
+	default:
+		return p
+	}
+}
+
 func (fid *Fid) stat() *ninep.Error {
 	var err error
 
-	fid.st, err = os.Lstat(fid.path)
+	p, _ := fid.paths()
+	fid.st, err = os.Lstat(p)
 	if err != nil {
 		return toError(err)
 	}
@@ -271,7 +334,7 @@ func (*Ufs) ConnClosed(conn *srv.Conn) {
 	}
 }
 
-func (*Ufs) FidDestroy(sfid *srv.Fid) {
+func (u *Ufs) FidDestroy(sfid *srv.Fid) {
 	var fid *Fid
 
 	if sfid.Aux == nil {
@@ -279,6 +342,9 @@ func (*Ufs) FidDestroy(sfid *srv.Fid) {
 	}
 
 	fid = sfid.Aux.(*Fid)
+	u.fidsMu.Lock()
+	delete(u.fids, fid)
+	u.fidsMu.Unlock()
 	if fid.file != nil {
 		fid.file.Close()
 	}
@@ -299,6 +365,7 @@ func (u *Ufs) Attach(req *srv.Req) {
 	// removes the ".." elements that would climb above it.
 	fid.path = path.Join(u.Root, path.Join("/", tc.Aname))
 	fid.root = fid.path
+	u.addFid(fid)
 
 	req.Fid.Aux = fid
 	err := fid.stat()
@@ -313,7 +380,7 @@ func (u *Ufs) Attach(req *srv.Req) {
 
 func (*Ufs) Flush(req *srv.Req) {}
 
-func (*Ufs) Walk(req *srv.Req) {
+func (u *Ufs) Walk(req *srv.Req) {
 	fid := req.Fid.Aux.(*Fid)
 	tc := req.Tc
 
@@ -323,21 +390,15 @@ func (*Ufs) Walk(req *srv.Req) {
 		return
 	}
 
-	if req.Newfid.Aux == nil {
-		req.Newfid.Aux = new(Fid)
-	}
-
-	nfid := req.Newfid.Aux.(*Fid)
-	nfid.root = fid.root
+	cur, root := fid.paths()
 	wqids := make([]ninep.Qid, len(tc.Wname))
-	cur := fid.path
 	i := 0
 	for ; i < len(tc.Wname); i++ {
 		// srv has refused names with a slash in them. path.Join takes
 		// ".." lexically, so that a symlink cannot turn it into a step
 		// out of the tree; at the root, ".." stays at the root.
 		p := path.Join(cur, tc.Wname[i])
-		if tc.Wname[i] == ".." && cur == fid.root {
+		if tc.Wname[i] == ".." && cur == root {
 			p = cur
 		}
 
@@ -355,9 +416,16 @@ func (*Ufs) Walk(req *srv.Req) {
 		cur = p
 	}
 
-	// A walk that stops short leaves fid as it was when newfid is fid.
+	// A walk that stops short leaves fid as it was when newfid is fid,
+	// and makes no new one.
 	if i == len(tc.Wname) {
-		nfid.path = cur
+		if req.Newfid.Aux == nil {
+			nfid := &Fid{path: cur, root: root}
+			u.addFid(nfid)
+			req.Newfid.Aux = nfid
+		} else {
+			req.Newfid.Aux.(*Fid).setPath(cur)
+		}
 	}
 	req.RespondRwalk(wqids[0:i])
 }
@@ -372,7 +440,8 @@ func (*Ufs) Open(req *srv.Req) {
 	}
 
 	var e error
-	fid.file, e = os.OpenFile(fid.path, omode2uflags(tc.Mode), 0)
+	p, _ := fid.paths()
+	fid.file, e = os.OpenFile(p, omode2uflags(tc.Mode), 0)
 	if e != nil {
 		req.RespondError(toError(e))
 		return
@@ -390,7 +459,8 @@ func (*Ufs) Create(req *srv.Req) {
 		return
 	}
 
-	path := fid.path + "/" + tc.Name
+	dir, _ := fid.paths()
+	path := dir + "/" + tc.Name
 	var e error = nil
 	var file *os.File = nil
 	switch {
@@ -412,7 +482,8 @@ func (*Ufs) Create(req *srv.Req) {
 			return
 		}
 
-		e = os.Link(ofid.Aux.(*Fid).path, path)
+		old, _ := ofid.Aux.(*Fid).paths()
+		e = os.Link(old, path)
 		ofid.DecRef()
 
 	case tc.Perm&ninep.DMNAMEDPIPE != 0:
@@ -442,7 +513,7 @@ func (*Ufs) Create(req *srv.Req) {
 		return
 	}
 
-	fid.path = path
+	fid.setPath(path)
 	fid.file = file
 	err = fid.stat()
 	if err != nil {
@@ -471,12 +542,13 @@ func (u *Ufs) Read(req *srv.Req) {
 	var count int
 	var e error
 	if fid.st.IsDir() {
+		dir, _ := fid.paths()
 		if tc.Offset == 0 {
 			var e error
 			// If we got here, it was open. Can't really seek
 			// in most cases, just close and reopen it.
 			fid.file.Close()
-			if fid.file, e = os.OpenFile(fid.path, omode2uflags(req.Fid.Omode), 0); e != nil {
+			if fid.file, e = os.OpenFile(dir, omode2uflags(req.Fid.Omode), 0); e != nil {
 				req.RespondError(toError(e))
 				return
 			}
@@ -492,7 +564,7 @@ func (u *Ufs) Read(req *srv.Req) {
 			fid.dirents = nil
 			fid.direntends = nil
 			for i := 0; i < len(fid.dirs); i++ {
-				path := fid.path + "/" + fid.dirs[i].Name()
+				path := dir + "/" + fid.dirs[i].Name()
 				st, err := dir2Dir(path, fid.dirs[i], req.Conn.Dotu, req.Conn.Srv.Upool)
 				if err != nil {
 					if dbg {
@@ -583,7 +655,8 @@ func (*Ufs) Remove(req *srv.Req) {
 		return
 	}
 
-	e := os.Remove(fid.path)
+	p, _ := fid.paths()
+	e := os.Remove(p)
 	if e != nil {
 		req.RespondError(toError(e))
 		return
@@ -599,7 +672,8 @@ func (*Ufs) Stat(req *srv.Req) {
 		return
 	}
 
-	st, err := dir2Dir(fid.path, fid.st, req.Conn.Dotu, req.Conn.Srv.Upool)
+	p, _ := fid.paths()
+	st, err := dir2Dir(p, fid.st, req.Conn.Dotu, req.Conn.Srv.Upool)
 	if err != nil {
 		req.RespondError(err)
 		return
@@ -635,6 +709,7 @@ func (u *Ufs) Wstat(req *srv.Req) {
 		return
 	}
 
+	fpath, root := fid.paths()
 	dir := &req.Tc.Dir
 	if dir.Mode != 0xFFFFFFFF {
 		changed = true
@@ -647,7 +722,7 @@ func (u *Ufs) Wstat(req *srv.Req) {
 				mode |= syscall.S_ISGID
 			}
 		}
-		e := os.Chmod(fid.path, os.FileMode(mode))
+		e := os.Chmod(fpath, os.FileMode(mode))
 		if e != nil {
 			req.RespondError(toError(e))
 			return
@@ -681,7 +756,7 @@ func (u *Ufs) Wstat(req *srv.Req) {
 
 	if uid != ninep.NOUID || gid != ninep.NOUID {
 		changed = true
-		e := os.Chown(fid.path, int(uid), int(gid))
+		e := os.Chown(fpath, int(uid), int(gid))
 		if e != nil {
 			req.RespondError(toError(e))
 			return
@@ -693,27 +768,26 @@ func (u *Ufs) Wstat(req *srv.Req) {
 		// If we path.Join dir.Name to / before adding it to
 		// the fid path, that ensures nobody gets to walk out of the
 		// root of this server.
-		newname := path.Join(path.Dir(fid.path), path.Join("/", dir.Name))
+		newname := path.Join(path.Dir(fpath), path.Join("/", dir.Name))
 
 		// absolute renaming. Ufs can do this, so let's support it.
 		// We'll allow an absolute path in the Name and, if it is,
 		// we will make it relative to the attached tree's root. This
 		// is a gigantic performance improvement in systems that allow it.
 		if filepath.IsAbs(dir.Name) {
-			newname = path.Join(fid.root, path.Join("/", dir.Name))
+			newname = path.Join(root, path.Join("/", dir.Name))
 		}
 
-		err := syscall.Rename(fid.path, newname)
-		if err != nil {
+		if err := u.rename(fpath, newname); err != nil {
 			req.RespondError(toError(err))
 			return
 		}
-		fid.path = newname
+		fpath = newname
 	}
 
 	if dir.Length != 0xFFFFFFFFFFFFFFFF {
 		changed = true
-		e := os.Truncate(fid.path, int64(dir.Length))
+		e := os.Truncate(fpath, int64(dir.Length))
 		if e != nil {
 			req.RespondError(toError(e))
 			return
@@ -726,7 +800,7 @@ func (u *Ufs) Wstat(req *srv.Req) {
 		changed = true
 		mt, at := time.Unix(int64(dir.Mtime), 0), time.Unix(int64(dir.Atime), 0)
 		if cmt, cat := (dir.Mtime == ^uint32(0)), (dir.Atime == ^uint32(0)); cmt || cat {
-			st, e := os.Stat(fid.path)
+			st, e := os.Stat(fpath)
 			if e != nil {
 				req.RespondError(toError(e))
 				return
@@ -738,7 +812,7 @@ func (u *Ufs) Wstat(req *srv.Req) {
 				at = atime(st.Sys().(*syscall.Stat_t))
 			}
 		}
-		e := os.Chtimes(fid.path, at, mt)
+		e := os.Chtimes(fpath, at, mt)
 		if e != nil {
 			req.RespondError(toError(e))
 			return
