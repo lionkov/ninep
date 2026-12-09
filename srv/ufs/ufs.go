@@ -228,13 +228,44 @@ func (u *Ufs) chmod(n node, mode uint32) error {
 	}
 }
 
-// utimes sets the access and modification times of the file at p, either
-// of which may be omitTime to leave it as it is or nowTime to make it the
-// present. A symlink's own times are set, not its target's.
-func utimes(p string, atime, mtime unix.Timespec) error {
-	ts := []unix.Timespec{atime, mtime}
-	if err := unix.UtimesNanoAt(unix.AT_FDCWD, p, ts, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return &os.PathError{Op: "utimes", Path: p, Err: err}
+// utimes sets the access and modification times of n, either of which
+// may be omitTime to leave it as it is or nowTime to make it the present.
+// It sets them through n's open file, if it has one, which a remove or a
+// rename cannot take away; of a symlink, through its path, it sets the
+// symlink's own times, not its target's.
+func utimes(n node, atime, mtime unix.Timespec) error {
+	ts := [2]unix.Timespec{atime, mtime}
+	var err error
+	if n.file != nil {
+		err = futimens(n.file, &ts)
+	} else {
+		err = unix.UtimesNanoAt(unix.AT_FDCWD, n.path, ts[:], unix.AT_SYMLINK_NOFOLLOW)
+	}
+	if err != nil {
+		return &os.PathError{Op: "utimes", Path: n.path, Err: err}
+	}
+	return nil
+}
+
+// writable reports whether n has an open file, opened for writing as fid
+// says.
+func writable(n node, fid *srv.Fid) bool {
+	m := fid.Omode & 3
+	return n.file != nil && (m == ninep.OWRITE || m == ninep.ORDWR)
+}
+
+// truncate sets the size of n. It truncates n's open file, which a remove
+// or a rename cannot take away, if ftruncate(2) can: if the file is open
+// for writing.
+func truncate(n node, writable bool, size uint64) error {
+	var err error
+	if writable {
+		err = unix.Ftruncate(int(n.file.Fd()), int64(size))
+	} else {
+		err = unix.Truncate(n.path, int64(size))
+	}
+	if err != nil {
+		return &os.PathError{Op: "truncate", Path: n.path, Err: err}
 	}
 	return nil
 }
@@ -727,7 +758,8 @@ func (u *Ufs) Wstat(req *srv.Req) {
 	var changed bool
 	fid := req.Fid.Aux.(*Fid)
 	fpath, root := fid.paths()
-	n := node{path: fpath}
+	f, _ := fid.handle()
+	n := node{path: fpath, file: f}
 	dir := &req.Tc.Dir
 
 	uid, gid := ninep.NOUID, ninep.NOUID
@@ -796,12 +828,12 @@ func (u *Ufs) Wstat(req *srv.Req) {
 			req.RespondError(err)
 			return
 		}
-		fpath = newname
+		n.path = newname
 	}
 
 	if dir.Length != 0xFFFFFFFFFFFFFFFF {
 		changed = true
-		if err := os.Truncate(fpath, int64(dir.Length)); err != nil {
+		if err := truncate(n, writable(n, req.Fid), dir.Length); err != nil {
 			req.RespondError(err)
 			return
 		}
@@ -816,13 +848,13 @@ func (u *Ufs) Wstat(req *srv.Req) {
 		if dir.Mtime != ^uint32(0) {
 			mt = unix.NsecToTimespec(int64(dir.Mtime) * 1e9)
 		}
-		if err := utimes(fpath, at, mt); err != nil {
+		if err := utimes(n, at, mt); err != nil {
 			req.RespondError(err)
 			return
 		}
 	}
 
-	if f, _ := fid.handle(); !changed && f != nil {
+	if !changed && f != nil {
 		f.Sync()
 	}
 	req.RespondRwstat()

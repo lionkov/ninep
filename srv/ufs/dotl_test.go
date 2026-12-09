@@ -565,20 +565,32 @@ func TestDotlNames(t *testing.T) {
 }
 
 // A file that is unlinked while open goes on being read, written, stated
-// and truncated through its open fid.
+// and changed through its open fid.
 func TestDotlUnlinkedOpenFile(t *testing.T) {
 	_, root := testTree(t)
 	c := startL(t, root, false)
 	f := c.lcreate("tmp", ninep.LORDWR, 0640, 0)
 	c.ok("unlinkat", ninep.Runlinkat, func(fc *ninep.Fcall) error { return ninep.PackTunlinkat(fc, rootFid, "tmp", 0) })
 
+	// Linux's ftruncate asks for the times as well as the size.
 	c.write(f, 0, "0123456789")
-	c.setattr(f, &ninep.SetAttr{Valid: ninep.SASIZE, Size: 4})
+	c.setattr(f, &ninep.SetAttr{Valid: ninep.SASIZE | ninep.SAMTIME | ninep.SACTIME, Size: 4})
 	if a := c.getattr(f); a.Size != 4 || a.Mode != unix.S_IFREG|0640 || a.Nlink != 0 {
 		t.Errorf("getattr: size %d, mode %o, nlink %d; want 4, %o, 0", a.Size, a.Mode, a.Nlink, unix.S_IFREG|0640)
 	}
 	if got := c.read(f, 0, 100); got != "0123" {
 		t.Errorf("read: %q", got)
+	}
+
+	c.setattr(f, &ninep.SetAttr{
+		Valid: ninep.SAMODE | ninep.SAATIME | ninep.SAATIMESET | ninep.SAMTIME | ninep.SAMTIMESET,
+		Mode:  0600,
+		Atime: ninep.Timespec{Sec: 1000000000, Nsec: 5},
+		Mtime: ninep.Timespec{Sec: 1000000001, Nsec: 6},
+	})
+	a := c.getattr(f)
+	if a.Mode != unix.S_IFREG|0600 || a.Atime != (ninep.Timespec{Sec: 1000000000, Nsec: 5}) || a.Mtime != (ninep.Timespec{Sec: 1000000001, Nsec: 6}) {
+		t.Errorf("getattr: mode %o, atime %v, mtime %v", a.Mode, a.Atime, a.Mtime)
 	}
 }
 

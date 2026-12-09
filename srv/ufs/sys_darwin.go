@@ -6,6 +6,7 @@ package ufs
 
 import (
 	"os"
+	"time"
 
 	"github.com/lionkov/ninep"
 	"golang.org/x/sys/unix"
@@ -27,6 +28,31 @@ var osOpenFlags []openFlag
 
 // Darwin's fdatasync is not in x/sys/unix; fsync does more.
 func fdatasync(f *os.File) error { return f.Sync() }
+
+// futimens sets the access and modification times of the open file f, as
+// utimensat(2) sets a path's. Darwin's futimens is in its C library,
+// which x/sys/unix does not reach, so it uses futimes(2), which takes
+// microseconds and cannot leave a time as it is: it reads the times to
+// keep first.
+func futimens(f *os.File, ts *[2]unix.Timespec) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return err
+	}
+	now := unix.NsecToTimespec(time.Now().UnixNano())
+	var tv [2]unix.Timeval
+	for i, keep := range [2]unix.Timespec{st.Atim, st.Mtim} {
+		t := ts[i]
+		switch t.Nsec {
+		case utimeOmit:
+			t = keep
+		case utimeNow:
+			t = now
+		}
+		tv[i] = unix.NsecToTimeval(t.Nano())
+	}
+	return unix.Futimes(int(f.Fd()), tv[:])
+}
 
 // The magic number Linux gives a 9P filesystem: Darwin's f_type is an
 // index of its own, which would mean nothing to a Linux client.

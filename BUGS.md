@@ -64,7 +64,7 @@ affects, but a fid of a file that is removed, or replaced by a rename
 onto its name, names whatever later takes that name, or nothing. Only an
 open fid keeps its file, through its descriptor, and only for the
 requests that use the descriptor: reads, writes, Tstat, Tgetattr, and
-Tsetattr except of the times.
+the changes of Twstat and Tsetattr other than a rename.
 
 ## Client (package clnt)
 

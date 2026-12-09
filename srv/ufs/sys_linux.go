@@ -6,6 +6,7 @@ package ufs
 
 import (
 	"os"
+	"unsafe"
 
 	"github.com/lionkov/ninep"
 	"golang.org/x/sys/unix"
@@ -26,6 +27,18 @@ var osOpenFlags = []openFlag{
 }
 
 func fdatasync(f *os.File) error { return unix.Fdatasync(int(f.Fd())) }
+
+// futimens sets the access and modification times of the open file f, as
+// utimensat(2) sets a path's. It is utimensat with no path, which is how
+// the C library makes futimens(3); x/sys/unix offers neither futimens nor
+// a utimensat without a path.
+func futimens(f *os.File, ts *[2]unix.Timespec) error {
+	_, _, e := unix.Syscall6(unix.SYS_UTIMENSAT, f.Fd(), 0, uintptr(unsafe.Pointer(ts)), 0, 0, 0)
+	if e != 0 {
+		return e
+	}
+	return nil
+}
 
 func statfsOf(s *unix.Statfs_t) ninep.Statfs {
 	return ninep.Statfs{

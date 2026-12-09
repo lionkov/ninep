@@ -192,8 +192,7 @@ func (u *Ufs) Getattr(req *srv.Req) {
 
 func (u *Ufs) Setattr(req *srv.Req) {
 	n := req.Fid.Aux.(*Fid).node()
-	writable := n.file != nil && req.Fid.Omode&3 != ninep.OREAD
-	if err := u.setattr(n, &req.Tc.SetAttr, writable); err != nil {
+	if err := u.setattr(n, &req.Tc.SetAttr, writable(n, req.Fid)); err != nil {
 		req.RespondError(err)
 		return
 	}
@@ -223,17 +222,9 @@ func (u *Ufs) setattr(n node, sa *ninep.SetAttr, writable bool) error {
 		}
 	}
 
-	// The open file is truncated, which a remove cannot take away, if
-	// ftruncate(2) can: only a file open for writing.
 	if sa.Valid&ninep.SASIZE != 0 {
-		var err error
-		if writable {
-			err = unix.Ftruncate(int(n.file.Fd()), int64(sa.Size))
-		} else {
-			err = unix.Truncate(n.path, int64(sa.Size))
-		}
-		if err != nil {
-			return &os.PathError{Op: "truncate", Path: n.path, Err: err}
+		if err := truncate(n, writable, sa.Size); err != nil {
+			return err
 		}
 	}
 
@@ -246,7 +237,7 @@ func (u *Ufs) setattr(n node, sa *ninep.SetAttr, writable bool) error {
 		if err != nil {
 			return err
 		}
-		if err := utimes(n.path, at, mt); err != nil {
+		if err := utimes(n, at, mt); err != nil {
 			return err
 		}
 	}

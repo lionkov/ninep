@@ -252,4 +252,15 @@ func TestRemovedOpenFile(t *testing.T) {
 	if b, err := c.Read(fid, 0, uint32(len(data))); err != nil || string(b) != string(data) {
 		t.Errorf("read after the remove: %q, %v; want %q", b, err, data)
 	}
+
+	// The 9P2000.u kernel client truncates with a Twstat of the length
+	// on the open fid.
+	d := ninep.NewWstatDir()
+	d.Length, d.Mtime, d.Mode = 5, 1000000000, 0600
+	if err := c.Wstat(fid, d); err != nil {
+		t.Fatalf("Wstat after the remove: %v", err)
+	}
+	if d, err := c.Stat(fid); err != nil || d.Length != 5 || d.Mtime != 1000000000 || d.Mode&0777 != 0600 {
+		t.Errorf("Stat after the Wstat: %v, %v; want length 5, mtime 1000000000, mode 0600", d, err)
+	}
 }
