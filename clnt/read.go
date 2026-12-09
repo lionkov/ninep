@@ -83,41 +83,42 @@ func (file *File) Readn(buf []byte, offset uint64) (int, error) {
 
 // Reads the content of the directory associated with the File.
 // Returns an array of maximum num entries (if num is 0, returns
-// all entries from the directory). If the operation fails, returns
-// an Error.
+// all entries from the directory), and io.EOF with the last of them.
+// If the operation fails, returns an Error.
 func (file *File) Readdir(num int) ([]*ninep.Dir, error) {
 	buf := make([]byte, file.fid.Clnt.Msize-ninep.IOHDRSZ)
-	var dirs []*ninep.Dir
-	pos := 0
-	for {
+	dirs := file.pending
+	file.pending = nil
+	for num == 0 || len(dirs) < num {
 		n, err := file.Read(buf)
 		if err != nil && err != io.EOF {
-			return dirs[0:pos], err
+			return dirs, err
 		}
 
 		if n == 0 {
-			return dirs[0:pos], io.EOF
+			return dirs, io.EOF
 		}
 
-		var d *ninep.Dir
-		b := buf[:n]
-		for len(b) > 0 {
-			var perr error
-			d, b, _, perr = ninep.UnpackDir(b, file.Fid().Clnt.Dotu)
+		for b := buf[:n]; len(b) > 0; {
+			d, rest, _, perr := ninep.UnpackDir(b, file.Fid().Clnt.Dotu)
 			if perr != nil {
 				// If we have unpacked anything, it is almost certainly
 				// a too-short buffer. So return what we got.
-				if pos > 0 {
-					return dirs[0:pos], nil
+				if len(dirs) > 0 {
+					return dirs, nil
 				}
 				return nil, perr
 			}
 
 			dirs = append(dirs, d)
-			pos++
-			if num != 0 && pos >= num {
-				break
-			}
+			b = rest
 		}
 	}
+
+	// The read's offset has passed the entries beyond num.
+	if num > 0 && len(dirs) > num {
+		file.pending = dirs[num:]
+		dirs = dirs[:num]
+	}
+	return dirs, nil
 }

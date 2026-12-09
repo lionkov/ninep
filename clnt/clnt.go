@@ -73,6 +73,10 @@ type Fid struct {
 type File struct {
 	fid    *Fid
 	offset uint64
+
+	// The directory entries a read returned beyond those Readdir was
+	// asked for: the next Readdir returns them first.
+	pending []*ninep.Dir
 }
 
 type pool struct {
@@ -486,7 +490,7 @@ func (clnt *Clnt) ReqFree(req *Req) {
 }
 
 func NewFile(f *Fid, offset uint64) *File {
-	return &File{f, offset}
+	return &File{fid: f, offset: offset}
 }
 
 func (f *File) Fid() *Fid {

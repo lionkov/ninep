@@ -78,7 +78,7 @@ func (clnt *Clnt) FCreate(path string, perm uint32, mode uint8) (*File, error) {
 		return nil, err
 	}
 
-	return &File{fid, 0}, nil
+	return &File{fid: fid}, nil
 }
 
 // Opens a named file. Returns the opened file, or an Error.
@@ -94,5 +94,5 @@ func (clnt *Clnt) FOpen(path string, mode uint8) (*File, error) {
 		return nil, err
 	}
 
-	return &File{fid, 0}, nil
+	return &File{fid: fid}, nil
 }

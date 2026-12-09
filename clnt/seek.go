@@ -58,6 +58,7 @@ func (f *File) Seek(offset int64, whence int) (int64, error) {
 		return 0, Enegoff
 	}
 	f.offset = uint64(off)
+	f.pending = nil
 
 	return off, nil
 }
