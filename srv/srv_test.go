@@ -1,0 +1,158 @@
+// Copyright 2009 The Ninep Authors.  All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package srv
+
+import (
+	"io"
+	"net"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/lionkov/ninep"
+)
+
+const testTimeout = 5 * time.Second
+
+// testOps hands every Tattach to the test without responding, and reports
+// Flush calls without completing them, so that the test decides when a
+// request in progress is flushed.
+type testOps struct {
+	attached chan *Req
+	flushed  chan *Req
+}
+
+func newTestOps() *testOps {
+	return &testOps{attached: make(chan *Req, 1), flushed: make(chan *Req, 2)}
+}
+
+func (o *testOps) Attach(req *Req) { o.attached <- req }
+func (o *testOps) Flush(req *Req)  { o.flushed <- req }
+func (*testOps) Walk(req *Req)     { req.RespondError(Eperm) }
+func (*testOps) Open(req *Req)     { req.RespondError(Eperm) }
+func (*testOps) Create(req *Req)   { req.RespondError(Eperm) }
+func (*testOps) Read(req *Req)     { req.RespondError(Eperm) }
+func (*testOps) Write(req *Req)    { req.RespondError(Eperm) }
+func (*testOps) Clunk(req *Req)    { req.RespondError(Eperm) }
+func (*testOps) Remove(req *Req)   { req.RespondError(Eperm) }
+func (*testOps) Stat(req *Req)     { req.RespondError(Eperm) }
+func (*testOps) Wstat(req *Req)    { req.RespondError(Eperm) }
+
+// testClient speaks raw 9P2000 to a server over one end of a pipe.
+type testClient struct {
+	t    *testing.T
+	conn net.Conn
+}
+
+// startTestServer starts a server with ops, connects to it, and completes
+// the Tversion exchange.
+func startTestServer(t *testing.T, ops interface{}) *testClient {
+	s := new(Srv)
+	s.Id = "test"
+	if !s.Start(ops) {
+		t.Fatal("Start failed")
+	}
+
+	sconn, cconn := net.Pipe()
+	t.Cleanup(func() { cconn.Close() })
+	cconn.SetDeadline(time.Now().Add(testTimeout))
+	s.NewConn(sconn)
+
+	c := &testClient{t, cconn}
+	c.send(ninep.NOTAG, func(fc *ninep.Fcall) error {
+		return ninep.PackTversion(fc, 8192, "9P2000")
+	})
+	if rc := c.recv(); rc.Type != ninep.Rversion {
+		t.Fatalf("got %v, want Rversion", rc)
+	}
+
+	return c
+}
+
+func (c *testClient) send(tag uint16, pack func(*ninep.Fcall) error) {
+	fc := ninep.NewFcall(8192)
+	if err := pack(fc); err != nil {
+		c.t.Fatalf("pack: %v", err)
+	}
+	ninep.SetTag(fc, tag)
+	if _, err := c.conn.Write(fc.Pkt); err != nil {
+		c.t.Fatalf("write: %v", err)
+	}
+}
+
+func (c *testClient) recv() *ninep.Fcall {
+	buf := make([]byte, 8192)
+	if _, err := io.ReadFull(c.conn, buf[:4]); err != nil {
+		c.t.Fatalf("read size: %v", err)
+	}
+	sz, _ := ninep.Gint32(buf)
+	if _, err := io.ReadFull(c.conn, buf[4:sz]); err != nil {
+		c.t.Fatalf("read message: %v", err)
+	}
+	fc, err, _ := ninep.Unpack(buf[:sz], false)
+	if err != nil {
+		c.t.Fatalf("unpack: %v", err)
+	}
+
+	return fc
+}
+
+func waitReq(t *testing.T, ch chan *Req, what string) *Req {
+	select {
+	case req := <-ch:
+		return req
+	case <-time.After(testTimeout):
+		t.Fatalf("timed out waiting for %s", what)
+		return nil
+	}
+}
+
+// The ename of an Rerror must be the error's text alone. The errno is a
+// separate field; appending it to the text made clients report it twice.
+func TestRerrorEname(t *testing.T) {
+	c := startTestServer(t, newTestOps())
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTclunk(fc, 42) // fid 42 was never attached
+	})
+
+	rc := c.recv()
+	want := Eunknownfid.(*ninep.Error).Err
+	if rc.Type != ninep.Rerror || rc.Error != want {
+		t.Fatalf("got %v, want Rerror %q", rc, want)
+	}
+}
+
+// Several Tflush messages for the same request must be answered in the
+// order the server received them.
+func TestFlushResponseOrder(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	ops := newTestOps()
+	c := startTestServer(t, ops)
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, false)
+	})
+	attach := waitReq(t, ops.attached, "Tattach")
+
+	// Send the second Tflush only after the server has queued the first,
+	// so that the order of arrival is certain.
+	c.send(2, func(fc *ninep.Fcall) error { return ninep.PackTflush(fc, 1) })
+	waitReq(t, ops.flushed, "first Flush call")
+	c.send(3, func(fc *ninep.Fcall) error { return ninep.PackTflush(fc, 1) })
+	waitReq(t, ops.flushed, "second Flush call")
+
+	// Flush blocks until the responses are written, and the pipe is
+	// unbuffered, so it must run while this goroutine reads them.
+	go attach.Flush()
+
+	for _, tag := range []uint16{2, 3} {
+		if rc := c.recv(); rc.Type != ninep.Rflush || rc.Tag != tag {
+			t.Fatalf("got %v, want Rflush with tag %d", rc, tag)
+		}
+	}
+}
