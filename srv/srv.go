@@ -271,8 +271,11 @@ func (req *Req) process() {
 	}
 	req.Unlock()
 
+	// A request flushed before it started is answered, by the Rflush,
+	// and never run.
 	if flushed {
 		req.Respond()
+		return
 	}
 
 	if rop, ok := (req.Conn.Srv.ops).(ReqProcessOps); ok {

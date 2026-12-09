@@ -119,6 +119,7 @@ func (srv *Srv) attach(req *Req) {
 		req.Afid = conn.FidGet(tc.Afid)
 		if req.Afid == nil {
 			req.RespondError(Eunknownfid)
+			return
 		}
 	}
 

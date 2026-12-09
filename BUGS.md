@@ -27,18 +27,6 @@ session's fids stay valid in the new one.
 `Srv.version` replies "9P2000" to every string it does not recognise. A
 version string that does not begin with "9P2000" should get "unknown".
 
-### Tattach with an unknown afid continues after its error
-
-`Srv.attach` responds with `Eunknownfid` when the afid does not exist,
-then goes on to call `AuthCheck` and the server's `Attach` with a nil
-`Afid`.
-
-### A flushed request is still processed
-
-`Req.process` responds to a request that was flushed before it started,
-then calls `Process` on it anyway. The operation runs and its side
-effects happen, although the client was told the request was cancelled.
-
 ### Wrapped errnos are reported as EIO
 
 `Req.RespondError` takes the errno from a `*ninep.Error` only. Any other

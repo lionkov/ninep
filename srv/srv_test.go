@@ -266,6 +266,62 @@ func TestReadCountOverflow(t *testing.T) {
 	}
 }
 
+// A Tattach whose afid does not exist is refused, and the file server
+// never sees it.
+func TestAttachUnknownAfid(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	ops := newTestOps()
+	c := startTestServer(t, ops)
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, 7, user.Name(), "", ninep.NOUID, false)
+	})
+	if rc := c.recv(); rc.Type != ninep.Rerror || rc.Error != Eunknownfid.(*ninep.Error).Err {
+		t.Fatalf("got %v, want Rerror %q", rc, Eunknownfid)
+	}
+
+	// The server's Attach would have run before the response was sent.
+	select {
+	case <-ops.attached:
+		t.Errorf("the file server's Attach was called")
+	default:
+	}
+}
+
+// A request flushed before its turn to run is answered and never run.
+func TestFlushedRequestNotRun(t *testing.T) {
+	ops := newTestOps()
+	s := newTestServer(t, ops)
+	conn := &Conn{
+		Srv:     s,
+		Fidpool: make(map[uint32]*Fid),
+		Reqs:    make(map[uint16]*Req),
+		Reqout:  make(chan *Req, 1),
+	}
+	conn.versioned.Store(true)
+
+	tc := ninep.NewFcall(8192)
+	if err := ninep.PackTattach(tc, 1, ninep.NOFID, "nobody", "", ninep.NOUID, false); err != nil {
+		t.Fatal(err)
+	}
+	ninep.SetTag(tc, 1)
+	req := &Req{Tc: tc, Rc: ninep.NewFcall(8192), Conn: conn, status: reqFlush}
+	conn.Reqs[1] = req
+	req.process()
+
+	select {
+	case <-ops.attached:
+		t.Errorf("the flushed Tattach reached the file server")
+	default:
+	}
+	if len(conn.Reqout) != 0 {
+		t.Errorf("a response was queued for the flushed request")
+	}
+}
+
 // The ename of an Rerror must be the error's text alone. The errno is a
 // separate field; appending it to the text made clients report it twice.
 func TestRerrorEname(t *testing.T) {
