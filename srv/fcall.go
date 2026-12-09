@@ -45,6 +45,7 @@ func (srv *Srv) version(req *Req) {
 	}
 	conn.Unlock()
 
+	conn.versioned.Store(true)
 	atomic.AddUint32(&srv.Versioned, 1)
 	req.RespondRversion(conn.Msize, ver)
 }

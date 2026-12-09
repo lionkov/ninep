@@ -5,11 +5,12 @@ that fixes it.
 
 ## Server (package srv)
 
-### Tversion is required once per server, not once per connection
+### Tversion does not free the connection's fids
 
-`Srv.Versioned` is shared by all connections, and `Req.Process` checks
-it. Once any connection has sent Tversion, every other connection can
-send requests without one.
+A Tversion starts a new session: the protocol requires the server to
+abort the requests in progress and free every fid. `Srv.version` marks
+the requests flushed but leaves `Conn.Fidpool` as it was, so the old
+session's fids stay valid in the new one.
 
 ### Tversion answers any version string with "9P2000"
 

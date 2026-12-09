@@ -42,6 +42,7 @@ var Ebadoffset error = &ninep.Error{"bad offset in directory read", ninep.EINVAL
 var Edirchange error = &ninep.Error{"cannot convert between files and directories", ninep.EINVAL}
 var Enouser error = &ninep.Error{"unknown user", ninep.EINVAL}
 var Enotimpl error = &ninep.Error{"not implemented", ninep.EINVAL}
+var errNoVersion error = &ninep.Error{"Non-Tversion message received before Tversion sent", ninep.EINVAL}
 
 // Authentication operations. The file server should implement them if
 // it requires user authentication. The authentication in 9P2000 is
@@ -152,7 +153,7 @@ type Srv struct {
 	Upool      ninep.Users // Interface for finding users and groups known to the file server
 	Maxpend    int         // Maximum pending outgoing requests
 	Log        *ninep.Logger
-	Versioned  uint32 // How many times we've been Tversioned. Versioned > 0 is required before any other operations.
+	Versioned  uint32 // How many times a connection has negotiated a version (statistics only)
 
 	ops   interface{}     // operations
 	conns map[*Conn]*Conn // List of connections
@@ -166,6 +167,10 @@ type Conn struct {
 	Dotu       bool   // if true, both the client and the server speak 9P2000.u
 	Id         string // used for debugging and stats
 	Debuglevel int
+
+	// Set by the connection's first Tversion; until then every other
+	// request is refused.
+	versioned atomic.Bool
 
 	conn    net.Conn
 	Fidpool map[uint32]*Fid
@@ -293,6 +298,11 @@ func (req *Req) Process() {
 	srv := conn.Srv
 	tc := req.Tc
 
+	if tc.Type != ninep.Tversion && !conn.versioned.Load() {
+		req.RespondError(errNoVersion)
+		return
+	}
+
 	if tc.Fid != ninep.NOFID && tc.Type != ninep.Tattach {
 		srv.Lock()
 		req.Fid = conn.FidGet(tc.Fid)
@@ -302,74 +312,50 @@ func (req *Req) Process() {
 			return
 		}
 	}
-	if atomic.LoadUint32(&srv.Versioned) > 0 {
-		switch req.Tc.Type {
-		default:
-			req.RespondError(&ninep.Error{"unknown message type", ninep.EINVAL})
 
-		case ninep.Tversion:
-			srv.version(req)
-
-		case ninep.Tauth:
-			srv.auth(req)
-
-		case ninep.Tattach:
-			srv.attach(req)
-
-		case ninep.Tflush:
-			srv.flush(req)
-
-		case ninep.Twalk:
-			srv.walk(req)
-
-		case ninep.Topen:
-			srv.open(req)
-
-		case ninep.Tcreate:
-			srv.create(req)
-
-		case ninep.Tread:
-			srv.read(req)
-
-		case ninep.Twrite:
-			srv.write(req)
-
-		case ninep.Tclunk:
-			srv.clunk(req)
-
-		case ninep.Tremove:
-			srv.remove(req)
-
-		case ninep.Tstat:
-			srv.stat(req)
-
-		case ninep.Twstat:
-			srv.wstat(req)
-		}
-		return
-	}
-	switch req.Tc.Type {
+	switch tc.Type {
 	default:
 		req.RespondError(&ninep.Error{"unknown message type", ninep.EINVAL})
 
 	case ninep.Tversion:
 		srv.version(req)
 
-	case ninep.Tauth,
-		ninep.Tattach,
-		ninep.Tflush,
-		ninep.Twalk,
-		ninep.Topen,
-		ninep.Tcreate,
-		ninep.Tread,
-		ninep.Twrite,
-		ninep.Tclunk,
-		ninep.Tremove,
-		ninep.Tstat,
-		ninep.Twstat:
-		req.RespondError(&ninep.Error{"Non-Tversion message received before Tversion sent", ninep.EINVAL})
-	}
+	case ninep.Tauth:
+		srv.auth(req)
 
+	case ninep.Tattach:
+		srv.attach(req)
+
+	case ninep.Tflush:
+		srv.flush(req)
+
+	case ninep.Twalk:
+		srv.walk(req)
+
+	case ninep.Topen:
+		srv.open(req)
+
+	case ninep.Tcreate:
+		srv.create(req)
+
+	case ninep.Tread:
+		srv.read(req)
+
+	case ninep.Twrite:
+		srv.write(req)
+
+	case ninep.Tclunk:
+		srv.clunk(req)
+
+	case ninep.Tremove:
+		srv.remove(req)
+
+	case ninep.Tstat:
+		srv.stat(req)
+
+	case ninep.Twstat:
+		srv.wstat(req)
+	}
 }
 
 // Performs the post processing required if the (*Req) Process() method

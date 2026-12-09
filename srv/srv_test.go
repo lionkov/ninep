@@ -49,26 +49,38 @@ type testClient struct {
 // startTestServer starts a server with ops, connects to it, and completes
 // the Tversion exchange.
 func startTestServer(t *testing.T, ops interface{}) *testClient {
+	c := connectTestClient(t, newTestServer(t, ops))
+	c.version()
+	return c
+}
+
+func newTestServer(t *testing.T, ops interface{}) *Srv {
 	s := new(Srv)
 	s.Id = "test"
 	if !s.Start(ops) {
 		t.Fatal("Start failed")
 	}
 
+	return s
+}
+
+// connectTestClient connects a new client to s, without a Tversion.
+func connectTestClient(t *testing.T, s *Srv) *testClient {
 	sconn, cconn := net.Pipe()
 	t.Cleanup(func() { cconn.Close() })
 	cconn.SetDeadline(time.Now().Add(testTimeout))
 	s.NewConn(sconn)
 
-	c := &testClient{t, cconn}
+	return &testClient{t, cconn}
+}
+
+func (c *testClient) version() {
 	c.send(ninep.NOTAG, func(fc *ninep.Fcall) error {
 		return ninep.PackTversion(fc, 8192, "9P2000")
 	})
 	if rc := c.recv(); rc.Type != ninep.Rversion {
-		t.Fatalf("got %v, want Rversion", rc)
+		c.t.Fatalf("got %v, want Rversion", rc)
 	}
-
-	return c
 }
 
 func (c *testClient) send(tag uint16, pack func(*ninep.Fcall) error) {
@@ -106,6 +118,26 @@ func waitReq(t *testing.T, ch chan *Req, what string) *Req {
 	case <-time.After(testTimeout):
 		t.Fatalf("timed out waiting for %s", what)
 		return nil
+	}
+}
+
+// Each connection must send its own Tversion: one connection's does not
+// admit requests on another.
+func TestTversionPerConnection(t *testing.T) {
+	s := newTestServer(t, newTestOps())
+	connectTestClient(t, s).version()
+
+	c := connectTestClient(t, s)
+	c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTflush(fc, 2) })
+	rc := c.recv()
+	if want := errNoVersion.(*ninep.Error).Err; rc.Type != ninep.Rerror || rc.Error != want {
+		t.Fatalf("got %v, want Rerror %q", rc, want)
+	}
+
+	c.version()
+	c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTflush(fc, 2) })
+	if rc := c.recv(); rc.Type != ninep.Rflush {
+		t.Fatalf("after Tversion: got %v, want Rflush", rc)
 	}
 }
 
