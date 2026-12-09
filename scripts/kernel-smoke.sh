@@ -441,8 +441,6 @@ run_ramfs() {
 		test "$(stat -c %Y tm)" = "$(date -d "2001-02-03 04:05:06 UTC" +%s)"'
 	check "remove" ': >rm1; rm rm1; test ! -e rm1'
 	check "statfs says v9fs" 'test "$(stat -f -c %t .)" = 1021997'
-	check "symlinks are refused" 'fails ln -s rw sl'
-	check "named pipes are refused" 'fails mkfifo ff'
 
 	pycheck "what a file tree lacks it refuses" <<'EOF'
 import errno, fcntl, os
@@ -457,6 +455,8 @@ def refused(what, call, err):
         assert e.errno == err, (what, e)
         return
     raise AssertionError(what + " was not refused")
+refused("a symlink", lambda: os.symlink("f", "xa/sl"), errno.EPERM)
+refused("a named pipe", lambda: os.mkfifo("xa/ff"), errno.EPERM)
 refused("a rename to another directory", lambda: os.rename("xa/f", "xb/f"), errno.EXDEV)
 refused("a rename over a file", lambda: os.rename("xa/f", "xa/g"), errno.EEXIST)
 refused("setxattr", lambda: os.setxattr("xa/f", "user.x", b"1"), errno.EOPNOTSUPP)
