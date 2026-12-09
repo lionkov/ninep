@@ -43,6 +43,7 @@ var Edirchange error = &ninep.Error{"cannot convert between files and directorie
 var Enouser error = &ninep.Error{"unknown user", ninep.EINVAL}
 var Enotimpl error = &ninep.Error{"not implemented", ninep.EINVAL}
 var errNoVersion error = &ninep.Error{"Non-Tversion message received before Tversion sent", ninep.EINVAL}
+var Ebadname error = &ninep.Error{"invalid file name", ninep.EINVAL}
 
 // Authentication operations. The file server should implement them if
 // it requires user authentication. The authentication in 9P2000 is

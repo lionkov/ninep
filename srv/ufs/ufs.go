@@ -25,6 +25,7 @@ import (
 
 type Fid struct {
 	path       string
+	root       string // the attached tree's root: ".." does not leave it
 	file       *os.File
 	dirs       []os.FileInfo
 	diroffset  uint64
@@ -294,8 +295,10 @@ func (u *Ufs) Attach(req *srv.Req) {
 
 	// You can think of the ufs.Root as a 'chroot' of a sort.
 	// client attaches are not allowed to go outside the
-	// directory represented by ufs.Root
-	fid.path = path.Join(u.Root, tc.Aname)
+	// directory represented by ufs.Root. Joining aname to "/" first
+	// removes the ".." elements that would climb above it.
+	fid.path = path.Join(u.Root, path.Join("/", tc.Aname))
+	fid.root = fid.path
 
 	req.Fid.Aux = fid
 	err := fid.stat()
@@ -325,11 +328,19 @@ func (*Ufs) Walk(req *srv.Req) {
 	}
 
 	nfid := req.Newfid.Aux.(*Fid)
+	nfid.root = fid.root
 	wqids := make([]ninep.Qid, len(tc.Wname))
-	path := fid.path
+	cur := fid.path
 	i := 0
 	for ; i < len(tc.Wname); i++ {
-		p := path + "/" + tc.Wname[i]
+		// srv has refused names with a slash in them. path.Join takes
+		// ".." lexically, so that a symlink cannot turn it into a step
+		// out of the tree; at the root, ".." stays at the root.
+		p := path.Join(cur, tc.Wname[i])
+		if tc.Wname[i] == ".." && cur == fid.root {
+			p = cur
+		}
+
 		st, err := os.Lstat(p)
 		if err != nil {
 			if i == 0 {
@@ -341,10 +352,10 @@ func (*Ufs) Walk(req *srv.Req) {
 		}
 
 		wqids[i] = *dir2Qid(st)
-		path = p
+		cur = p
 	}
 
-	nfid.path = path
+	nfid.path = cur
 	req.RespondRwalk(wqids[0:i])
 }
 
@@ -680,10 +691,10 @@ func (u *Ufs) Wstat(req *srv.Req) {
 
 		// absolute renaming. Ufs can do this, so let's support it.
 		// We'll allow an absolute path in the Name and, if it is,
-		// we will make it relative to root. This is a gigantic performance
-		// improvement in systems that allow it.
+		// we will make it relative to the attached tree's root. This
+		// is a gigantic performance improvement in systems that allow it.
 		if filepath.IsAbs(dir.Name) {
-			newname = path.Join(u.Root, dir.Name)
+			newname = path.Join(fid.root, path.Join("/", dir.Name))
 		}
 
 		err := syscall.Rename(fid.path, newname)

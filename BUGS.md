@@ -59,13 +59,13 @@ packs `req.Rc` again while the connection's sender may be writing it.
 
 ## Unix file server (srv/ufs)
 
-### Clients can reach files outside Root
+### Symlinks lead out of the tree
 
-`Ufs.Attach` joins `aname` to `Root` with `path.Join`, which resolves
-`..` upwards, and `Ufs.Walk` appends names without rejecting `..` at the
-root or names that contain `/`. Symlinks also lead out of the tree;
-containing them needs `os.Root`, whose `Rename`, `Symlink`, `Link`,
-`Readlink` and `Chmod` arrived in Go 1.25.
+ufs resolves paths with the host's system calls, which follow symlinks:
+a symlink in the tree whose target lies outside it gives clients the
+target. Attach names, walks and renames cannot climb above the attached
+tree, but containing symlinks needs `os.Root`, whose `Rename`,
+`Symlink`, `Link`, `Readlink` and `Chmod` arrived in Go 1.25.
 
 ### Every client acts with the server's identity
 

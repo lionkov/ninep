@@ -6,6 +6,7 @@ package srv
 
 import (
 	"log"
+	"strings"
 	"sync/atomic"
 
 	"github.com/lionkov/ninep"
@@ -208,6 +209,13 @@ func (srv *Srv) walk(req *Req) {
 		return
 	}
 
+	for _, name := range tc.Wname {
+		if !validName(name, true) {
+			req.RespondError(Ebadname)
+			return
+		}
+	}
+
 	if tc.Fid != tc.Newfid {
 		req.Newfid = conn.FidNew(tc.Newfid)
 		if req.Newfid == nil {
@@ -282,6 +290,11 @@ func (srv *Srv) create(req *Req) {
 
 	if (fid.Type & ninep.QTDIR) == 0 {
 		req.RespondError(Enotdir)
+		return
+	}
+
+	if !validName(tc.Name, false) {
+		req.RespondError(Ebadname)
 		return
 	}
 
@@ -456,4 +469,15 @@ func (srv *Srv) wstat(req *Req) {
 	*/
 
 	(req.Conn.Srv.ops).(ReqOps).Wstat(req)
+}
+
+// validName reports whether name can name an entry in a directory: it is
+// not empty and holds neither a slash nor a NUL. "." and ".." are valid
+// only when dots is true, as in a walk; they cannot be created.
+func validName(name string, dots bool) bool {
+	if name == "" || strings.ContainsAny(name, "/\x00") {
+		return false
+	}
+
+	return dots || (name != "." && name != "..")
 }

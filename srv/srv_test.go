@@ -141,6 +141,49 @@ func TestTversionPerConnection(t *testing.T) {
 	}
 }
 
+// Names with a slash or a NUL in them, and empty names, are refused before
+// they reach the file server; so are "." and ".." as names to create.
+func TestBadNames(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	ops := newTestOps()
+	c := startTestServer(t, ops)
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, false)
+	})
+	waitReq(t, ops.attached, "Tattach").RespondRattach(&ninep.Qid{Type: ninep.QTDIR})
+	if rc := c.recv(); rc.Type != ninep.Rattach {
+		t.Fatalf("got %v, want Rattach", rc)
+	}
+
+	bad := Ebadname.(*ninep.Error).Err
+	for _, names := range [][]string{{"a/b"}, {""}, {"a\x00"}, {"..", "/"}} {
+		c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTwalk(fc, 1, 2, names) })
+		if rc := c.recv(); rc.Type != ninep.Rerror || rc.Error != bad {
+			t.Errorf("walk %q: got %v, want Rerror %q", names, rc, bad)
+		}
+	}
+
+	for _, name := range []string{".", "..", "a/b", "", "a\x00"} {
+		c.send(1, func(fc *ninep.Fcall) error {
+			return ninep.PackTcreate(fc, 1, name, 0644, ninep.OREAD, "", false)
+		})
+		if rc := c.recv(); rc.Type != ninep.Rerror || rc.Error != bad {
+			t.Errorf("create %q: got %v, want Rerror %q", name, rc, bad)
+		}
+	}
+
+	// "." and ".." are names a walk may use: these reach the server's
+	// Walk, which refuses everything.
+	c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTwalk(fc, 1, 2, []string{".", ".."}) })
+	if rc := c.recv(); rc.Type != ninep.Rerror || rc.Error != Eperm.(*ninep.Error).Err {
+		t.Errorf("walk . ..: got %v, want the server's Rerror %q", rc, Eperm)
+	}
+}
+
 // The ename of an Rerror must be the error's text alone. The errno is a
 // separate field; appending it to the text made clients report it twice.
 func TestRerrorEname(t *testing.T) {

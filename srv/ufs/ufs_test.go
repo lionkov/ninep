@@ -1,0 +1,133 @@
+// Copyright 2012 The Ninep Authors.  All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ufs
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/lionkov/ninep"
+	"github.com/lionkov/ninep/clnt"
+)
+
+// testTree makes a directory holding "outside", a file a client must not
+// reach, and "root", the tree the server exports, holding the directory
+// "sub" and the file "file". It returns the directory and the root.
+func testTree(t *testing.T) (dir, root string) {
+	dir = t.TempDir()
+	root = filepath.Join(dir, "root")
+	for _, d := range []string{root, filepath.Join(root, "sub")} {
+		if err := os.Mkdir(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(dir, "outside"), filepath.Join(root, "file")} {
+		if err := os.WriteFile(f, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir, root
+}
+
+// connect starts a server exporting root and connects a client to it.
+func connect(t *testing.T, root string) (*clnt.Clnt, ninep.User) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	u := new(Ufs)
+	u.Id = "ufs"
+	u.Root = root
+	if !u.Start(u) {
+		t.Fatal("Start failed")
+	}
+
+	sconn, cconn := net.Pipe()
+	u.NewConn(sconn)
+	c, err := clnt.Connect(cconn, 8192+ninep.IOHDRSZ, false)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(c.Unmount)
+
+	return c, user
+}
+
+func attach(t *testing.T, c *clnt.Clnt, user ninep.User, aname string) *clnt.Fid {
+	fid, err := c.Attach(nil, user, aname)
+	if err != nil {
+		t.Fatalf("Attach %q: %v", aname, err)
+	}
+	return fid
+}
+
+// ".." at the root of the attached tree stays at the root.
+func TestWalkDotDotStaysInTree(t *testing.T) {
+	_, root := testTree(t)
+	c, user := connect(t, root)
+	rootfid := attach(t, c, user, "")
+
+	names := []string{"..", "sub", "..", ".."}
+	qids, err := c.Walk(rootfid, c.FidAlloc(), names)
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if len(qids) != len(names) {
+		t.Fatalf("walk %q stopped after %d names", names, len(qids))
+	}
+	for i, q := range []int{0, 2, 3} {
+		if qids[q] != rootfid.Qid {
+			t.Errorf("step %d: qid %v, want the root's %v", i, qids[q], rootfid.Qid)
+		}
+	}
+
+	qids, err = c.Walk(rootfid, c.FidAlloc(), []string{"..", "outside"})
+	if err == nil && len(qids) == 2 {
+		t.Errorf("walked to a file outside the tree")
+	}
+}
+
+// An attach name cannot climb out of the tree.
+func TestAttachNameStaysInTree(t *testing.T) {
+	_, root := testTree(t)
+	c, user := connect(t, root)
+	want := attach(t, c, user, "").Qid
+
+	for _, aname := range []string{"..", "../..", "/../sub/../.."} {
+		if fid := attach(t, c, user, aname); fid.Qid != want {
+			t.Errorf("attach %q: qid %v, want the root's %v", aname, fid.Qid, want)
+		}
+	}
+}
+
+// An absolute name in a Twstat renames within the tree, whatever its
+// ".." elements.
+func TestRenameAbsoluteStaysInTree(t *testing.T) {
+	dir, root := testTree(t)
+	c, user := connect(t, root)
+	rootfid := attach(t, c, user, "")
+
+	fid := c.FidAlloc()
+	if _, err := c.Walk(rootfid, fid, []string{"file"}); err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+
+	d := ninep.NewWstatDir()
+	d.Name = "/../moved"
+	if err := c.Wstat(fid, d); err != nil {
+		t.Fatalf("Wstat: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "moved")); err == nil {
+		t.Errorf("the file was moved out of the tree")
+	}
+	if _, err := os.Stat(filepath.Join(root, "moved")); err != nil {
+		t.Errorf("the file is not at the tree's /moved: %v", err)
+	}
+}
