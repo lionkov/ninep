@@ -60,7 +60,10 @@ func sortedNames(m map[string]*ninep.Qid) []string {
 func (f *NullFS) Read(r *srv.Req) {
 	var count int
 
-	ninep.InitRread(r.Rc, r.Tc.Count)
+	if err := ninep.InitRread(r.Rc, r.Tc.Count); err != nil {
+		r.RespondError(err)
+		return
+	}
 	fid := r.Fid.Aux.(*Fid)
 
 	switch fid.Qid.Path {

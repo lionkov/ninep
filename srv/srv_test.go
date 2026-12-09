@@ -231,6 +231,41 @@ func TestFsrvShortWalkLeavesFid(t *testing.T) {
 	}
 }
 
+// A read count near 4GiB, whose sum with the header overflows 32 bits, is
+// too large for any msize: it must be refused, not reach the file server.
+func TestReadCountOverflow(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	root := new(File)
+	if err := root.Add(nil, "/", user, nil, ninep.DMDIR|0777, nil); err != nil {
+		t.Fatal(err)
+	}
+	fs := NewFileSrv(root)
+	if !fs.Start(fs) {
+		t.Fatal("Start failed")
+	}
+	c := connectTestClient(t, &fs.Srv)
+	c.version()
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, false)
+	})
+	c.recv()
+	c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTopen(fc, 1, ninep.OREAD) })
+	if rc := c.recv(); rc.Type != ninep.Ropen {
+		t.Fatalf("got %v, want Ropen", rc)
+	}
+
+	for _, count := range []uint32{0xFFFFFFFF, 0xFFFFFFFC, 0xFFFFFFE8} {
+		c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTread(fc, 1, 0, count) })
+		if rc := c.recv(); rc.Type != ninep.Rerror || rc.Error != Etoolarge.(*ninep.Error).Err {
+			t.Errorf("read of %#x bytes: got %v, want Rerror %q", count, rc, Etoolarge)
+		}
+	}
+}
+
 // The ename of an Rerror must be the error's text alone. The errno is a
 // separate field; appending it to the text made clients report it twice.
 func TestRerrorEname(t *testing.T) {

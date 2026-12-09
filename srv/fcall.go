@@ -325,7 +325,9 @@ func (srv *Srv) createPost(req *Req) {
 func (srv *Srv) read(req *Req) {
 	tc := req.Tc
 	fid := req.Fid
-	if tc.Count+ninep.IOHDRSZ > req.Conn.Msize {
+	// Msize is never below IOHDRSZ (Start and version see to it), so the
+	// difference cannot wrap; the sum with Count could.
+	if tc.Count > req.Conn.Msize-ninep.IOHDRSZ {
 		req.RespondError(Etoolarge)
 		return
 	}
@@ -412,7 +414,9 @@ func (srv *Srv) write(req *Req) {
 		return
 	}
 
-	if tc.Count+ninep.IOHDRSZ > req.Conn.Msize {
+	// Msize is never below IOHDRSZ (Start and version see to it), so the
+	// difference cannot wrap; the sum with Count could.
+	if tc.Count > req.Conn.Msize-ninep.IOHDRSZ {
 		req.RespondError(Etoolarge)
 		return
 	}

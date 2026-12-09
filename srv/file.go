@@ -410,7 +410,10 @@ func (*Fsrv) Read(req *Req) {
 	f := fid.F
 	tc := req.Tc
 	rc := req.Rc
-	ninep.InitRread(rc, tc.Count)
+	if err := ninep.InitRread(rc, tc.Count); err != nil {
+		req.RespondError(err)
+		return
+	}
 
 	if f.Mode&ninep.DMDIR != 0 {
 		// directory

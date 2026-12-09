@@ -464,7 +464,10 @@ func (u *Ufs) Read(req *srv.Req) {
 		return
 	}
 
-	ninep.InitRread(rc, tc.Count)
+	if err := ninep.InitRread(rc, tc.Count); err != nil {
+		req.RespondError(err)
+		return
+	}
 	var count int
 	var e error
 	if fid.st.IsDir() {
