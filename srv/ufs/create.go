@@ -205,7 +205,7 @@ func (u *Ufs) mknod(p string, mode, major, minor, uid, gid uint32) error {
 		return &os.PathError{Op: "mknod", Path: p, Err: err}
 	}
 
-	return u.made(node{path: p}, mode, uid, gid, linuxDev(major, minor))
+	return u.made(node{path: p}, mode, uid, gid, ninep.LinuxDev(major, minor))
 }
 
 // link makes new a hard link to the file at old, which is the symlink

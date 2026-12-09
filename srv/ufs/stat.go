@@ -64,7 +64,7 @@ func statOf(st *unix.Stat_t) *stat {
 		mode:     uint32(st.Mode),
 		uid:      st.Uid,
 		gid:      st.Gid,
-		rdev:     linuxDev(unix.Major(rdev), unix.Minor(rdev)),
+		rdev:     ninep.LinuxDev(unix.Major(rdev), unix.Minor(rdev)),
 		ino:      uint64(st.Ino),
 		nlink:    uint64(st.Nlink),
 		size:     uint64(st.Size),
@@ -79,17 +79,6 @@ func statOf(st *unix.Stat_t) *stat {
 func timespec(ts unix.Timespec) ninep.Timespec {
 	return ninep.Timespec{Sec: uint64(ts.Sec), Nsec: uint64(ts.Nsec)}
 }
-
-// linuxDev returns Linux's encoding of the device number major, minor,
-// glibc's makedev, whatever the host's own.
-func linuxDev(major, minor uint32) uint64 {
-	return uint64(minor&0xff) | uint64(major&0xfff)<<8 |
-		uint64(minor&^0xff)<<12 | uint64(major&^0xfff)<<32
-}
-
-func linuxMajor(dev uint64) uint32 { return uint32(dev>>8&0xfff | dev>>32&^0xfff) }
-
-func linuxMinor(dev uint64) uint32 { return uint32(dev&0xff | dev>>12&^0xff) }
 
 func (st *stat) typ() uint32 { return st.mode & unix.S_IFMT }
 
@@ -133,29 +122,9 @@ func (st *stat) attr() *ninep.Attr {
 // types other than a directory, and the setuid and setgid bits, are
 // 9P2000.u's.
 func (st *stat) npMode(dotu bool) uint32 {
-	mode := st.mode & 0777
-	if st.typ() == unix.S_IFDIR {
-		mode |= ninep.DMDIR
-	}
+	mode := ninep.DirMode(st.mode)
 	if !dotu {
-		return mode
-	}
-
-	switch st.typ() {
-	case unix.S_IFLNK:
-		mode |= ninep.DMSYMLINK
-	case unix.S_IFSOCK:
-		mode |= ninep.DMSOCKET
-	case unix.S_IFIFO:
-		mode |= ninep.DMNAMEDPIPE
-	case unix.S_IFBLK, unix.S_IFCHR:
-		mode |= ninep.DMDEVICE
-	}
-	if st.mode&unix.S_ISUID != 0 {
-		mode |= ninep.DMSETUID
-	}
-	if st.mode&unix.S_ISGID != 0 {
-		mode |= ninep.DMSETGID
+		mode &= ninep.DMDIR | 0777
 	}
 	return mode
 }
@@ -200,9 +169,9 @@ func (u *Ufs) dir(p string, st *stat, dotu bool, upool ninep.Users) *ninep.Dir {
 	case unix.S_IFLNK:
 		d.Ext, _ = u.readlink(p, st)
 	case unix.S_IFBLK:
-		d.Ext = fmt.Sprintf("b %d %d", linuxMajor(st.rdev), linuxMinor(st.rdev))
+		d.Ext = fmt.Sprintf("b %d %d", ninep.LinuxMajor(st.rdev), ninep.LinuxMinor(st.rdev))
 	case unix.S_IFCHR:
-		d.Ext = fmt.Sprintf("c %d %d", linuxMajor(st.rdev), linuxMinor(st.rdev))
+		d.Ext = fmt.Sprintf("c %d %d", ninep.LinuxMajor(st.rdev), ninep.LinuxMinor(st.rdev))
 	}
 	return d
 }
@@ -215,27 +184,7 @@ func (u *Ufs) dir(p string, st *stat, dotu bool, upool ninep.Users) *ninep.Dir {
 func (u *Ufs) dirent(name string, st *stat, offset uint64) ninep.Dirent {
 	typ := uint8(ninep.DTUNKNOWN)
 	if u.Passthrough || st.hostTyp() != unix.S_IFREG {
-		typ = dtype(st.hostTyp())
+		typ = ninep.DirentType(st.hostMode)
 	}
 	return ninep.Dirent{Qid: *st.qid(), Offset: offset, Type: typ, Name: name}
-}
-
-func dtype(typ uint32) uint8 {
-	switch typ {
-	case unix.S_IFIFO:
-		return ninep.DTFIFO
-	case unix.S_IFCHR:
-		return ninep.DTCHR
-	case unix.S_IFDIR:
-		return ninep.DTDIR
-	case unix.S_IFBLK:
-		return ninep.DTBLK
-	case unix.S_IFREG:
-		return ninep.DTREG
-	case unix.S_IFLNK:
-		return ninep.DTLNK
-	case unix.S_IFSOCK:
-		return ninep.DTSOCK
-	}
-	return ninep.DTUNKNOWN
 }

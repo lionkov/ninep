@@ -284,7 +284,7 @@ func TestDotlMappedCreate(t *testing.T) {
 		{"file2", unix.S_IFREG | 0640, unix.S_IFREG | 0600, 0},
 		{"d", unix.S_IFDIR | 0755, unix.S_IFDIR | 0700, 0},
 		{"l", unix.S_IFLNK | 0777, unix.S_IFREG | 0600, 0},
-		{"c", unix.S_IFCHR | 0620, unix.S_IFREG | 0600, linuxDev(1, 3)},
+		{"c", unix.S_IFCHR | 0620, unix.S_IFREG | 0600, ninep.LinuxDev(1, 3)},
 		{"p", unix.S_IFIFO | 0644, unix.S_IFREG | 0600, 0},
 	} {
 		a := c.getattr(c.walk(rootFid, tc.name))
@@ -685,18 +685,6 @@ func TestDotlWalkErrno(t *testing.T) {
 	c.fails("walk in a directory without search permission", unix.EACCES, func(fc *ninep.Fcall) error {
 		return ninep.PackTwalk(fc, sub, c.fid(), []string{"x"})
 	})
-}
-
-func TestLinuxDev(t *testing.T) {
-	for _, d := range [][2]uint32{{0, 0}, {1, 3}, {8, 1}, {259, 65536}, {4095, 255}, {4096, 256}, {1 << 31, 1 << 31}} {
-		dev := linuxDev(d[0], d[1])
-		if linuxMajor(dev) != d[0] || linuxMinor(dev) != d[1] {
-			t.Errorf("%d, %d: encoded %x, decoded %d, %d", d[0], d[1], dev, linuxMajor(dev), linuxMinor(dev))
-		}
-		if runtime.GOOS == "linux" && dev != unix.Mkdev(d[0], d[1]) {
-			t.Errorf("%d, %d: %x, want Linux's %x", d[0], d[1], dev, unix.Mkdev(d[0], d[1]))
-		}
-	}
 }
 
 // A mode attribute gives the type only of a regular file.
