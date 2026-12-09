@@ -97,6 +97,26 @@ func TestFsrvClunkError(t *testing.T) {
 	}
 }
 
+// A fid opened OEXEC is open for reading, and a write to it is refused.
+func TestFsrvExecFidRefusesWrite(t *testing.T) {
+	var x *treeFile
+	c := startFsrv(t, func(root *File, user ninep.User) {
+		x = newTreeFile(t, root, "x", user, 0777)
+	})
+
+	c.walk(1, 2, "x")
+	c.ok("open", ninep.Ropen, func(fc *ninep.Fcall) error { return ninep.PackTopen(fc, 2, ninep.OEXEC) })
+	if rc := c.rpc(func(fc *ninep.Fcall) error { return ninep.PackTwrite(fc, 2, 0, 5, []byte("hello")) }); rc.Type != ninep.Rerror {
+		t.Errorf("write to a fid opened OEXEC: got %v, want Rerror", rc)
+	}
+	c.ok("read", ninep.Rread, func(fc *ninep.Fcall) error { return ninep.PackTread(fc, 2, 0, 100) })
+	x.Lock()
+	defer x.Unlock()
+	if len(x.data) != 0 {
+		t.Errorf("the file holds %q", x.data)
+	}
+}
+
 // treeFile is a file of the tree the 9P2000.L tests serve. It can be
 // created in, removed, read and written, and a wstat changes it; it
 // counts the wstats.

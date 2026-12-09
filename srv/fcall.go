@@ -436,7 +436,8 @@ func (srv *Srv) write(req *Req) {
 		return
 	}
 
-	if !fid.opened || (fid.Type&ninep.QTDIR) != 0 || (fid.Omode&3) == ninep.OREAD {
+	// OEXEC, like OREAD, opens for reading only.
+	if m := fid.Omode & 3; !fid.opened || (fid.Type&ninep.QTDIR) != 0 || (m != ninep.OWRITE && m != ninep.ORDWR) {
 		req.RespondError(Ebaduse)
 		return
 	}
