@@ -307,6 +307,7 @@ func (*Fsrv) Walk(req *Req) {
 	wqids := make([]ninep.Qid, len(tc.Wname))
 	i := 0
 	f := fid.F
+	var err error = Enoent // why the walk stops
 	for ; i < len(tc.Wname); i++ {
 		if tc.Wname[i] == ".." {
 			// handle dotdot
@@ -314,10 +315,9 @@ func (*Fsrv) Walk(req *Req) {
 			wqids[i] = f.Qid
 			continue
 		}
-		if (wqids[i].Type & ninep.QTDIR) > 0 {
-			if !f.CheckPerm(req.Fid.User, ninep.DMEXEC) {
-				break
-			}
+		if !f.CheckPerm(req.Fid.User, ninep.DMEXEC) {
+			err = Eperm
+			break
 		}
 
 		p := f.Find(tc.Wname[i])
@@ -330,7 +330,7 @@ func (*Fsrv) Walk(req *Req) {
 	}
 
 	if len(tc.Wname) > 0 && i == 0 {
-		req.RespondError(Enoent)
+		req.RespondError(err)
 		return
 	}
 

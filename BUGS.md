@@ -33,11 +33,6 @@ server memory per connection it opens, and short connections are slow:
 
 ## File tree server (srv.Fsrv)
 
-### Walk never checks execute permission on directories
-
-`Fsrv.Walk` tests `wqids[i].Type` before it sets `wqids[i]`, so the test
-always sees a zero type and the `DMEXEC` check is skipped.
-
 ### Clunk can respond twice
 
 When the file's `FClunkOp` fails, `Fsrv.Clunk` responds with the error
