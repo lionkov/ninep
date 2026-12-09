@@ -158,7 +158,7 @@ func TestAttachOpenReaddir(t *testing.T) {
 
 	// Now create a whole bunch of files to test readdir
 	for i := 0; i < *numDir; i++ {
-		f := fmt.Sprintf(path.Join(tmpDir, fmt.Sprintf("%d", i)))
+		f := path.Join(tmpDir, fmt.Sprintf("%d", i))
 		if err := ioutil.WriteFile(f, []byte(f), 0600); err != nil {
 			t.Fatalf("Create %v: got %v, want nil", f, err)
 		}
