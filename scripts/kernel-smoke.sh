@@ -12,7 +12,10 @@
 # It needs root, for mount; the kernel's 9p and 9pnet_tcp modules; Go;
 # python3; and GNU coreutils. Run it from anywhere in the repository:
 #
-#	sudo GO=$(command -v go) scripts/kernel-smoke.sh
+#	sudo scripts/kernel-smoke.sh
+#
+# It looks for go on PATH and in ~/.local/go/bin, the home being that of
+# the user who ran sudo, and /usr/local/go/bin; set GO to use another.
 #
 # Under sudo it builds the servers as the user who ran sudo, with that
 # user's Go caches, and makes one file as that user through the mount.
@@ -50,7 +53,13 @@ while getopts c:d:klm:v opt; do
 done
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-GO=${GO:-$(command -v go || true)}
+home=$HOME
+[ -n "${SUDO_USER:-}" ] && home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+if [ -z "${GO:-}" ]; then
+	for GO in "$(command -v go)" "$home/.local/go/bin/go" /usr/local/go/bin/go ""; do
+		[ -x "$GO" ] && break
+	done
+fi
 root=
 [ "$(id -u)" = 0 ] && root=1
 
@@ -66,7 +75,7 @@ fail() {
 die() { printf 'kernel-smoke: %s\n' "$*" >&2; exit 126; }
 
 command -v python3 >/dev/null || die "needs python3"
-[ -n "$GO" ] || die "cannot find go: set GO to its path"
+[ -n "$GO" ] || die "cannot find go on PATH, in $home/.local/go/bin or in /usr/local/go/bin: set GO to its path"
 [ -n "$local" ] || [ -n "$root" ] || die "needs root to mount (or -l to test the checks locally)"
 
 work=$(mktemp -d "$base/ninep-smoke.XXXXXX") || die "cannot make a work directory in $base"
