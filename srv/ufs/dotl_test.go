@@ -35,11 +35,12 @@ const rootFid = 1
 // startL starts a 9P2000.L server exporting root, under the mapped model
 // or with passthrough, and attaches rootFid to the tree.
 func startL(t *testing.T, root string, passthrough bool) *lclient {
-	user := ninep.OsUsers.Uid2User(os.Geteuid())
-	if user == nil {
-		t.Skip("cannot look up the current user")
-	}
+	return connectL(t, newL(t, root, passthrough))
+}
 
+// newL starts a 9P2000.L server exporting root, under the mapped model or
+// with passthrough.
+func newL(t *testing.T, root string, passthrough bool) *Ufs {
 	u := new(Ufs)
 	u.Id = "ufs"
 	u.Root = root
@@ -47,6 +48,15 @@ func startL(t *testing.T, root string, passthrough bool) *lclient {
 	u.Passthrough = passthrough
 	if !u.Start(u) {
 		t.Fatal("Start failed")
+	}
+	return u
+}
+
+// connectL connects a client to u and attaches rootFid to the tree.
+func connectL(t *testing.T, u *Ufs) *lclient {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
 	}
 
 	sconn, cconn := net.Pipe()
@@ -662,6 +672,93 @@ func TestDotlLock(t *testing.T) {
 	}
 	if s := lock(b, ninep.LTWRLCK); s != ninep.LSSUCCESS {
 		t.Errorf("lock after the unlock: status %d", s)
+	}
+}
+
+// lock sends a Tlock of typ over the whole file, for the process proc of
+// the client "test", and returns its status.
+func (c *lclient) lock(fid, proc uint32, typ uint8) uint8 {
+	c.t.Helper()
+	rc := c.ok("lock", ninep.Rlock, func(fc *ninep.Fcall) error {
+		return ninep.PackTlock(fc, fid, &ninep.Lock{Type: typ, ProcID: proc, ClientID: "test"})
+	})
+	return rc.LockStatus
+}
+
+// getlock sends a Tgetlock of typ over the whole file, for the process
+// proc of the client "test", and returns the type of the lock it answers
+// with.
+func (c *lclient) getlock(fid, proc uint32, typ uint8) uint8 {
+	c.t.Helper()
+	rc := c.ok("getlock", ninep.Rgetlock, func(fc *ninep.Fcall) error {
+		return ninep.PackTgetlock(fc, fid, &ninep.Lock{Type: typ, ProcID: proc, ClientID: "test"})
+	})
+	return rc.Lock.Type
+}
+
+// A lock belongs to a process of a client, as fcntl(2)'s does on a host,
+// and not to a fid. Linux sends an unlock of the whole file for every
+// process that closes a file, so a process that shares another's open
+// file and never locked it releases nothing. A process's locks through
+// two fids do not conflict, and its unlock through either releases both.
+// A client's close releases its locks, and a removed file can be locked.
+func TestDotlLockOwners(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Darwin has no open file description locks")
+	}
+	_, root := testTree(t)
+	u := newL(t, root, false)
+	c, d := connectL(t, u), connectL(t, u)
+	a, b := c.walk(rootFid, "file"), c.walk(rootFid, "file")
+	c.lopen(a, ninep.LORDWR)
+	c.lopen(b, ninep.LORDWR)
+	o := d.walk(rootFid, "file")
+	d.lopen(o, ninep.LORDWR)
+
+	status := func(what string, got, want uint8) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: status %d, want %d", what, got, want)
+		}
+	}
+	status("lock", c.lock(a, 1, ninep.LTWRLCK), ninep.LSSUCCESS)
+	status("another process's unlock", c.lock(a, 2, ninep.LTUNLCK), ninep.LSSUCCESS)
+	status("a lock on another connection", d.lock(o, 1, ninep.LTRDLCK), ninep.LSBLOCKED)
+	status("the process's lock through another fid", c.lock(b, 1, ninep.LTWRLCK), ninep.LSSUCCESS)
+	if typ := c.getlock(b, 1, ninep.LTWRLCK); typ != ninep.LTUNLCK {
+		t.Errorf("the process's own getlock: type %d, want LTUNLCK", typ)
+	}
+	if typ := c.getlock(b, 3, ninep.LTRDLCK); typ != ninep.LTWRLCK {
+		t.Errorf("another process's getlock: type %d, want LTWRLCK", typ)
+	}
+	status("the process's unlock through that fid", c.lock(b, 1, ninep.LTUNLCK), ninep.LSSUCCESS)
+	status("a lock on another connection after the unlock", d.lock(o, 1, ninep.LTWRLCK), ninep.LSSUCCESS)
+
+	d.conn.Close()
+	for deadline := time.Now().Add(5 * time.Second); c.lock(a, 3, ninep.LTWRLCK) != ninep.LSSUCCESS; {
+		if time.Now().After(deadline) {
+			t.Fatal("a closed connection's lock still holds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	f := c.lcreate("tmp", ninep.LORDWR, 0640, 0)
+	c.ok("unlinkat", ninep.Runlinkat, func(fc *ninep.Fcall) error { return ninep.PackTunlinkat(fc, rootFid, "tmp", 0) })
+	status("a lock of a removed file", c.lock(f, 1, ninep.LTWRLCK), ninep.LSSUCCESS)
+
+	// Unlocks of the whole file leave no owner's open file behind, and
+	// the closed connection left none.
+	c.lock(a, 3, ninep.LTUNLCK)
+	c.lock(f, 1, ninep.LTUNLCK)
+	u.locksMu.Lock()
+	defer u.locksMu.Unlock()
+	if len(u.locks) != 1 {
+		t.Errorf("the table of locks has %d connections, want 1", len(u.locks))
+	}
+	for _, held := range u.locks {
+		if len(held) != 0 {
+			t.Errorf("%d owners' open files left after their unlocks", len(held))
+		}
 	}
 }
 

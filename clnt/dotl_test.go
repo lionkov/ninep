@@ -272,13 +272,13 @@ func TestDotlMessages(t *testing.T) {
 	if err := c.Lopen(h, ninep.LORDWR); err != nil {
 		t.Fatalf("Lopen: %v", err)
 	}
-	if s, err := c.Llock(f, &ninep.Lock{Type: ninep.LTWRLCK, ClientID: "test"}); err != nil || s != ninep.LSSUCCESS {
+	if s, err := c.Llock(f, &ninep.Lock{Type: ninep.LTWRLCK, ProcID: 1, ClientID: "test"}); err != nil || s != ninep.LSSUCCESS {
 		t.Errorf("Llock: %d, %v", s, err)
 	}
-	if s, err := c.Llock(h, &ninep.Lock{Type: ninep.LTWRLCK, ClientID: "test"}); err != nil || s != ninep.LSBLOCKED {
-		t.Errorf("Llock of a locked file: %d, %v", s, err)
+	if s, err := c.Llock(h, &ninep.Lock{Type: ninep.LTWRLCK, ProcID: 2, ClientID: "test"}); err != nil || s != ninep.LSBLOCKED {
+		t.Errorf("Llock of a file another process has locked: %d, %v", s, err)
 	}
-	if l, err := c.Getlock(h, &ninep.Lock{Type: ninep.LTRDLCK, ClientID: "test"}); err != nil || l.Type != ninep.LTWRLCK {
+	if l, err := c.Getlock(h, &ninep.Lock{Type: ninep.LTRDLCK, ProcID: 2, ClientID: "test"}); err != nil || l.Type != ninep.LTWRLCK {
 		t.Errorf("Getlock: %+v, %v", l, err)
 	}
 	ents, err := c.Readdir(h, 0, 4096)

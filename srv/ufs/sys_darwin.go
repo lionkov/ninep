@@ -76,6 +76,8 @@ func statfsOf(s *unix.Statfs_t) ninep.Statfs {
 // locks would neither keep one client from another, all being the
 // server's, nor survive the close of any other file the server has open
 // on the same file.
+func lockFile(f *os.File) (*os.File, error) { return nil, unix.ENOLCK }
+
 func setlk(f *os.File, lk *unix.Flock_t) error { return unix.ENOLCK }
 
 func getlk(f *os.File, lk *unix.Flock_t) error { return unix.ENOLCK }

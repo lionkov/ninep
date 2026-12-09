@@ -494,19 +494,46 @@ func flock(typ uint8, start, length uint64) (*unix.Flock_t, error) {
 	return lk, nil
 }
 
-// Lock takes a lock of the fid's open file, which conflicts with those
-// of every other open: other clients', and the same client's other fids.
+// A lockKey names the locks that one owner holds on one host file. The
+// owner is what fcntl(2) makes it on the client, a process, which a
+// Tlock names by its id and the client's name; the connection, which
+// keys the table of lockKeys, tells clients apart whatever their names.
+type lockKey struct {
+	client   string
+	proc     uint32
+	dev, ino uint64
+}
+
+// lockOwner returns the key of the locks that the owner a Tlock or a
+// Tgetlock names holds on the fid's open file, and the open file.
+func lockOwner(req *srv.Req) (lockKey, *os.File, error) {
+	f, _ := req.Fid.Aux.(*Fid).handle()
+	if f == nil {
+		return lockKey{}, nil, unix.EBADF
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return lockKey{}, nil, err
+	}
+	l := &req.Tc.Lock
+	return lockKey{l.ClientID, l.ProcID, uint64(st.Dev), uint64(st.Ino)}, f, nil
+}
+
+// Lock takes or releases a lock of the fid's open file for its owner, as
+// fcntl(2) does for a process: an owner's locks conflict with those of
+// every other owner, on any connection, but not with its own, through
+// whichever fid; and its unlock releases its locks through whichever fid,
+// but no other owner's. Linux sends an unlock of the whole file for each
+// process that closes the file, including each one that has shared the
+// open file and never locked it.
+//
 // The server never waits for a lock, whatever LFBLOCK says: it answers
 // LSBLOCKED, and a client that would wait asks again.
 func (u *Ufs) Lock(req *srv.Req) {
-	f, _ := req.Fid.Aux.(*Fid).handle()
 	l := &req.Tc.Lock
 	lk, err := flock(l.Type, l.Start, l.Length)
-	if err == nil && f == nil {
-		err = unix.EBADF
-	}
 	if err == nil {
-		err = setlk(f, lk)
+		err = u.lock(req, lk)
 	}
 
 	switch err {
@@ -519,18 +546,53 @@ func (u *Ufs) Lock(req *srv.Req) {
 	}
 }
 
-// Getlock answers with the lock that would keep the fid's open file from
-// taking the one asked for, or with the request and the type LTUNLCK if
-// none would. A conflicting lock's process and client are not known.
+// lock takes or releases lk for the owner that the Tlock names, through
+// the open file description that holds the owner's locks on the file:
+// the first lock opens it, and an unlock of the whole file, which leaves
+// the owner none, closes it.
+func (u *Ufs) lock(req *srv.Req, lk *unix.Flock_t) error {
+	key, f, err := lockOwner(req)
+	if err != nil {
+		return err
+	}
+
+	u.locksMu.Lock()
+	defer u.locksMu.Unlock()
+	held, live := u.locks[req.Conn]
+	if !live {
+		return unix.ENOTCONN
+	}
+	lf := held[key]
+	switch {
+	case lk.Type == unix.F_UNLCK && lf == nil:
+		return nil
+	case lk.Type == unix.F_UNLCK && lk.Start == 0 && lk.Len == 0:
+		delete(held, key)
+		lf.Close()
+		return nil
+	case lf != nil:
+		return setlk(lf, lk)
+	}
+
+	if lf, err = lockFile(f); err != nil {
+		return err
+	}
+	if err := setlk(lf, lk); err != nil {
+		lf.Close()
+		return err
+	}
+	held[key] = lf
+	return nil
+}
+
+// Getlock answers with a lock that would keep the owner from taking the
+// one asked for, or with the request and the type LTUNLCK if none would.
+// A conflicting lock's process and client are not known.
 func (u *Ufs) Getlock(req *srv.Req) {
-	f, _ := req.Fid.Aux.(*Fid).handle()
 	l := req.Tc.Lock
 	lk, err := flock(l.Type, l.Start, l.Length)
-	if err == nil && f == nil {
-		err = unix.EBADF
-	}
 	if err == nil {
-		err = getlk(f, lk)
+		err = u.getlock(req, lk)
 	}
 	if err != nil {
 		req.RespondError(err)
@@ -546,4 +608,22 @@ func (u *Ufs) Getlock(req *srv.Req) {
 		l = ninep.Lock{Type: ninep.LTWRLCK, Start: uint64(lk.Start), Length: uint64(lk.Len)}
 	}
 	req.RespondRgetlock(&l)
+}
+
+// getlock tests lk for the owner that the Tgetlock names, through the
+// open file description that holds the owner's locks, which does not see
+// them, or, if the owner has none, through the fid's own, which holds no
+// lock.
+func (u *Ufs) getlock(req *srv.Req, lk *unix.Flock_t) error {
+	key, f, err := lockOwner(req)
+	if err != nil {
+		return err
+	}
+
+	u.locksMu.Lock()
+	defer u.locksMu.Unlock()
+	if lf := u.locks[req.Conn][key]; lf != nil {
+		f = lf
+	}
+	return getlk(f, lk)
 }

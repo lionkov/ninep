@@ -192,9 +192,11 @@ func (clnt *Clnt) Readdir(fid *Fid, offset uint64, count uint32) ([]ninep.Dirent
 	return ents, nil
 }
 
-// Takes or releases the lock lk of the open file of fid, with a Tlock.
-// Returns the status (ninep.LS*), or an Error. (Lock is the Clnt's
-// mutex.)
+// Takes or releases the lock lk of the open file of fid, with a Tlock,
+// for the owner that lk.ClientID and lk.ProcID name: a process of a
+// client, whose locks, as fcntl(2)'s, conflict with other owners' but
+// not with its own. Returns the status (ninep.LS*), or an Error. (Lock is
+// the Clnt's mutex.)
 func (clnt *Clnt) Llock(fid *Fid, lk *ninep.Lock) (uint8, error) {
 	rc, err := clnt.rpc(func(tc *ninep.Fcall) error { return ninep.PackTlock(tc, fid.Fid, lk) })
 	if err != nil {
@@ -203,8 +205,9 @@ func (clnt *Clnt) Llock(fid *Fid, lk *ninep.Lock) (uint8, error) {
 	return rc.LockStatus, nil
 }
 
-// Returns the lock that would keep the open file of fid from taking lk,
-// or lk with the type ninep.LTUNLCK if none would, or an Error.
+// Returns the lock that would keep lk's owner from taking lk of the open
+// file of fid, or lk with the type ninep.LTUNLCK if none would, or an
+// Error.
 func (clnt *Clnt) Getlock(fid *Fid, lk *ninep.Lock) (*ninep.Lock, error) {
 	rc, err := clnt.rpc(func(tc *ninep.Fcall) error { return ninep.PackTgetlock(tc, fid.Fid, lk) })
 	if err != nil {

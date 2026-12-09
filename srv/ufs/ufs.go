@@ -79,6 +79,13 @@ type Ufs struct {
 	// affects. A Fid's own lock nests inside fidsMu.
 	fidsMu sync.Mutex
 	fids   map[*Fid]struct{}
+
+	// The open file descriptions that hold the 9P2000.L locks of each
+	// live connection, one for each owner and file it locks. ConnOpened
+	// and ConnClosed add and remove a connection, so that a Tlock that a
+	// closed connection left in progress keeps no lock.
+	locksMu sync.Mutex
+	locks   map[*srv.Conn]map[lockKey]*os.File
 }
 
 var root = flag.String("root", "/", "root filesystem")
@@ -314,15 +321,34 @@ type Dir struct {
 	ninep.Dir
 }
 
-func (*Ufs) ConnOpened(conn *srv.Conn) {
+// ConnOpened readies conn to take locks. A type that embeds Ufs and has
+// its own ConnOpened must call this one.
+func (u *Ufs) ConnOpened(conn *srv.Conn) {
 	if conn.Srv.Debuglevel > 0 {
 		log.Println("connected")
 	}
+
+	u.locksMu.Lock()
+	if u.locks == nil {
+		u.locks = make(map[*srv.Conn]map[lockKey]*os.File)
+	}
+	u.locks[conn] = make(map[lockKey]*os.File)
+	u.locksMu.Unlock()
 }
 
-func (*Ufs) ConnClosed(conn *srv.Conn) {
+// ConnClosed releases the locks of conn's clients. A type that embeds
+// Ufs and has its own ConnClosed must call this one.
+func (u *Ufs) ConnClosed(conn *srv.Conn) {
 	if conn.Srv.Debuglevel > 0 {
 		log.Println("disconnected")
+	}
+
+	u.locksMu.Lock()
+	held := u.locks[conn]
+	delete(u.locks, conn)
+	u.locksMu.Unlock()
+	for _, lf := range held {
+		lf.Close()
 	}
 }
 
