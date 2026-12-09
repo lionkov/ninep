@@ -43,11 +43,21 @@ const maxTarget = 4096 - 1
 // which a client can neither read, write nor list.
 func isMapped(name string) bool { return strings.HasPrefix(name, mappedPrefix) }
 
+// getxattr, listxattr and setxattr reach n's attributes through its open
+// file, if it has one, which a remove or a rename cannot take away, and
+// otherwise through its path, a symlink's own.
 func (n node) getxattr(name string, buf []byte) (int, error) {
 	if n.file != nil {
 		return unix.Fgetxattr(int(n.file.Fd()), name, buf)
 	}
 	return unix.Lgetxattr(n.path, name, buf)
+}
+
+func (n node) listxattr(buf []byte) (int, error) {
+	if n.file != nil {
+		return unix.Flistxattr(int(n.file.Fd()), buf)
+	}
+	return unix.Llistxattr(n.path, buf)
 }
 
 func (n node) setxattr(name string, value []byte) error {

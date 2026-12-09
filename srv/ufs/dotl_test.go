@@ -580,7 +580,21 @@ func TestDotlUnlinkedOpenFile(t *testing.T) {
 	_, root := testTree(t)
 	c := startL(t, root, false)
 	f := c.lcreate("tmp", ninep.LORDWR, 0640, 0)
+	if rc := c.setxattr(c.walk(rootFid, "tmp"), "user.test", "v", 0); rc.Type != ninep.Rclunk {
+		t.Fatalf("setxattr: %v", rc)
+	}
 	c.ok("unlinkat", ninep.Runlinkat, func(fc *ninep.Fcall) error { return ninep.PackTunlinkat(fc, rootFid, "tmp", 0) })
+
+	if v, rc := c.getxattr(f, "user.test"); string(v) != "v" {
+		t.Errorf("getxattr: %q, %v", v, rc)
+	}
+	if v, rc := c.getxattr(f, ""); !bytes.Contains(v, []byte("user.test\x00")) {
+		t.Errorf("listxattr: %q, %v", v, rc)
+	}
+	_, rc := c.getxattr(f, "user.none")
+	if rc == nil || rc.Type != ninep.Rlerror || rc.Errornum != ninep.LinuxErrno(errNoAttr) {
+		t.Errorf("getxattr of an attribute the file lacks: %v, want ENODATA", rc)
+	}
 
 	// Linux's ftruncate asks for the times as well as the size.
 	c.write(f, 0, "0123456789")

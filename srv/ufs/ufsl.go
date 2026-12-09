@@ -416,23 +416,23 @@ func getXattr(get func([]byte) (int, error)) ([]byte, error) {
 }
 
 func (u *Ufs) Xattrwalk(req *srv.Req) {
-	p, _ := req.Fid.Aux.(*Fid).paths()
+	n := req.Fid.Aux.(*Fid).node()
 	name := req.Tc.Name
 	var value []byte
 	var err error
 	switch {
 	case name == "":
-		value, err = getXattr(func(b []byte) (int, error) { return unix.Llistxattr(p, b) })
+		value, err = getXattr(n.listxattr)
 		if err == nil && !u.Passthrough {
 			value = unlistMapped(value)
 		}
 	case !u.Passthrough && isMapped(name):
 		err = errNoAttr
 	default:
-		value, err = getXattr(func(b []byte) (int, error) { return unix.Lgetxattr(p, name, b) })
+		value, err = getXattr(func(b []byte) (int, error) { return n.getxattr(name, b) })
 	}
 	if err != nil {
-		req.RespondError(&os.PathError{Op: "getxattr " + name, Path: p, Err: err})
+		req.RespondError(&os.PathError{Op: "getxattr " + name, Path: n.path, Err: err})
 		return
 	}
 
