@@ -262,6 +262,23 @@ func TestFsrvDotl(t *testing.T) {
 
 // Tsetattr reaches the file's FWstatOp as a Twstat; a change of ctime
 // alone does not.
+// An owner or group that the server does not know reaches a 9P2000.L
+// client as 65534, the id Linux shows for one it cannot map. ~0, which
+// is 9P2000.u's "none", is an invalid id to Linux, which would refuse
+// every change to the file.
+func TestFsrvDotlUnknownIds(t *testing.T) {
+	c := startTree(t, "9P2000.L", new(File), nil, func(root *File, user ninep.User) {
+		addFile(t, root, "orphan", nil, 0644, nil)
+	})
+	if a := c.getattr(1); a.Gid != 65534 {
+		t.Errorf("root: gid %d, want 65534", a.Gid)
+	}
+	c.walk(1, 2, "orphan")
+	if a := c.getattr(2); a.Uid != 65534 || a.Gid != 65534 {
+		t.Errorf("orphan: uid %d, gid %d; want 65534, 65534", a.Uid, a.Gid)
+	}
+}
+
 func TestFsrvDotlSetattr(t *testing.T) {
 	root := new(treeFile)
 	var f *treeFile

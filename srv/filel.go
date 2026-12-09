@@ -159,9 +159,17 @@ func (*Fsrv) Getattr(req *Req) {
 	req.RespondRgetattr(a)
 }
 
+// unknownID is the owner or group that a 9P2000.L client is told of a
+// file whose own is not known. NOUID, 9P2000.u's "none", would be an
+// invalid id to Linux, which refuses every change to a file that has
+// one; 65534 is the id Linux itself shows for one it cannot map, its
+// overflowuid and overflowgid.
+const unknownID = 65534
+
 // attr returns the attributes of a file whose stat is d as Rgetattr
 // carries them. An owner or group that d names but does not number is
-// looked up in upool; ctime is mtime, which is all d keeps.
+// looked up in upool, and one still not known is unknownID; ctime is
+// mtime, which is all d keeps.
 func attr(d *ninep.Dir, upool ninep.Users) *ninep.Attr {
 	a := &ninep.Attr{
 		Valid:   ninep.GABASIC,
@@ -179,11 +187,13 @@ func attr(d *ninep.Dir, upool ninep.Users) *ninep.Attr {
 	}
 
 	if a.Uid == ninep.NOUID {
+		a.Uid = unknownID
 		if u := upool.Uname2User(d.Uid); u != nil {
 			a.Uid = uint32(u.Id())
 		}
 	}
 	if a.Gid == ninep.NOUID {
+		a.Gid = unknownID
 		if g := upool.Gname2Group(d.Gid); g != nil {
 			a.Gid = uint32(g.Id())
 		}
