@@ -25,16 +25,17 @@
 #	-d DIR	make the work directory in DIR (default /var/tmp); its
 #		filesystem must support user extended attributes, which the
 #		mapped model keeps owners and modes in
-#	-k	keep the work directory, with the servers' logs; it is kept
-#		anyway if a check fails
+#	-k	keep the work directory, with the report and the servers'
+#		logs; it is kept anyway if a check fails
 #	-l	local: run the checks on a directory of the host instead of
 #		a mount, to test the checks themselves; needs no root
 #	-m SIZE	mount with msize=SIZE (default 65536, small enough that a
 #		large directory takes several Treaddirs)
 #	-v	run the servers with -d 1, which logs every 9P message
 #
-# It prints a line for each check, and exits with the number of checks
-# that failed (at most 125), or 126 if it cannot set up.
+# It prints a line for each check, which it writes to the file report in
+# the work directory as well, and exits with the number of checks that
+# failed (at most 125), or 126 if it cannot set up.
 
 set -u
 export LC_ALL=C
@@ -80,6 +81,7 @@ command -v python3 >/dev/null || die "needs python3"
 
 work=$(mktemp -d "$base/ninep-smoke.XXXXXX") || die "cannot make a work directory in $base"
 chmod 755 "$work"
+exec > >(tee "$work/report") 2>&1
 
 pids=() mounts=()
 
