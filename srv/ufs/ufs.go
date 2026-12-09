@@ -355,7 +355,10 @@ func (*Ufs) Walk(req *srv.Req) {
 		cur = p
 	}
 
-	nfid.path = cur
+	// A walk that stops short leaves fid as it was when newfid is fid.
+	if i == len(tc.Wname) {
+		nfid.path = cur
+	}
 	req.RespondRwalk(wqids[0:i])
 }
 

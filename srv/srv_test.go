@@ -184,6 +184,53 @@ func TestBadNames(t *testing.T) {
 	}
 }
 
+// A walk that stops short, with newfid the same as fid, leaves fid where it
+// was: neither the file it names nor its type changes.
+func TestFsrvShortWalkLeavesFid(t *testing.T) {
+	user := ninep.OsUsers.Uid2User(os.Geteuid())
+	if user == nil {
+		t.Skip("cannot look up the current user")
+	}
+
+	root := new(File)
+	if err := root.Add(nil, "/", user, nil, ninep.DMDIR|0777, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct {
+		name string
+		mode uint32
+	}{{"sub", ninep.DMDIR | 0777}, {"file", 0666}} {
+		if err := new(File).Add(root, f.name, user, nil, f.mode, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fs := NewFileSrv(root)
+	if !fs.Start(fs) {
+		t.Fatal("Start failed")
+	}
+	c := connectTestClient(t, &fs.Srv)
+	c.version()
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTattach(fc, 1, ninep.NOFID, user.Name(), "", ninep.NOUID, false)
+	})
+	if rc := c.recv(); rc.Type != ninep.Rattach {
+		t.Fatalf("got %v, want Rattach", rc)
+	}
+
+	c.send(1, func(fc *ninep.Fcall) error {
+		return ninep.PackTwalk(fc, 1, 1, []string{"file", "nonexistent"})
+	})
+	if rc := c.recv(); rc.Type != ninep.Rwalk || len(rc.Wqid) != 1 {
+		t.Fatalf("walk file/nonexistent: got %v, want Rwalk with one qid", rc)
+	}
+
+	c.send(1, func(fc *ninep.Fcall) error { return ninep.PackTwalk(fc, 1, 2, []string{"sub"}) })
+	if rc := c.recv(); rc.Type != ninep.Rwalk || len(rc.Wqid) != 1 {
+		t.Errorf("walk sub from fid 1 afterwards: got %v, want Rwalk with one qid", rc)
+	}
+}
+
 // The ename of an Rerror must be the error's text alone. The errno is a
 // separate field; appending it to the text made clients report it twice.
 func TestRerrorEname(t *testing.T) {

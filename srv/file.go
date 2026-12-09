@@ -334,7 +334,10 @@ func (*Fsrv) Walk(req *Req) {
 		return
 	}
 
-	nfid.F = f
+	// A walk that stops short leaves fid as it was when newfid is fid.
+	if i == len(tc.Wname) {
+		nfid.F = f
+	}
 	req.RespondRwalk(wqids[0:i])
 }
 

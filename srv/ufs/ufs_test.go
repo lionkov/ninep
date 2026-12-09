@@ -131,3 +131,20 @@ func TestRenameAbsoluteStaysInTree(t *testing.T) {
 		t.Errorf("the file is not at the tree's /moved: %v", err)
 	}
 }
+
+// A walk that stops short, with newfid the same as fid, leaves fid where
+// it was.
+func TestShortWalkLeavesFid(t *testing.T) {
+	_, root := testTree(t)
+	c, user := connect(t, root)
+	rootfid := attach(t, c, user, "")
+
+	qids, err := c.Walk(rootfid, rootfid, []string{"file", "nonexistent"})
+	if err != nil || len(qids) != 1 {
+		t.Fatalf("walk file/nonexistent: got %v, %v; want one qid", qids, err)
+	}
+
+	if qids, err := c.Walk(rootfid, c.FidAlloc(), []string{"sub"}); err != nil || len(qids) != 1 {
+		t.Errorf("walk sub from the root fid afterwards: got %v, %v", qids, err)
+	}
+}
