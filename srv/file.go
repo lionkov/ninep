@@ -492,9 +492,9 @@ func (*Fsrv) Clunk(req *Req) {
 	fid := req.Fid.Aux.(*FFid)
 
 	if op, ok := (fid.F.Ops).(FClunkOp); ok {
-		err := op.Clunk(fid)
-		if err != nil {
+		if err := op.Clunk(fid); err != nil {
 			req.RespondError(err)
+			return
 		}
 	}
 	req.RespondRclunk()

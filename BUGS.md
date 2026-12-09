@@ -31,14 +31,6 @@ server memory per connection it opens, and short connections are slow:
 `TestAttach` in `clnt`, which mounts 1024 times, takes about 80 seconds.
 `Clnt.recv` sizes its buffer the same way.
 
-## File tree server (srv.Fsrv)
-
-### Clunk can respond twice
-
-When the file's `FClunkOp` fails, `Fsrv.Clunk` responds with the error
-and then calls `RespondRclunk`. The second call is not sent, but it
-packs `req.Rc` again while the connection's sender may be writing it.
-
 ## Unix file server (srv/ufs)
 
 ### Symlinks lead out of the tree

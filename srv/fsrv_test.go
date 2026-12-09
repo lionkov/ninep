@@ -67,3 +67,22 @@ func TestFsrvWalkChecksExec(t *testing.T) {
 		t.Errorf("walk private/x: got %v, want Rwalk with one qid", rc)
 	}
 }
+
+type refuseClunk struct{}
+
+func (refuseClunk) Clunk(*FFid) error { return Eperm }
+
+// A clunk the file refuses is answered with the error alone, and the fid
+// is gone.
+func TestFsrvClunkError(t *testing.T) {
+	c := startFsrv(t, func(root *File, user ninep.User) {
+		addFile(t, root, "f", user, 0666, refuseClunk{})
+	})
+
+	for i := 0; i < 20; i++ {
+		c.walk(1, 2, "f")
+		if rc := c.rpc(func(fc *ninep.Fcall) error { return ninep.PackTclunk(fc, 2) }); rc.Type != ninep.Rerror {
+			t.Fatalf("clunk refused by the file: got %v, want Rerror", rc)
+		}
+	}
+}
