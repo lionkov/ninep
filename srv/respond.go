@@ -27,8 +27,8 @@ func (req *Req) RespondError(err interface{}) {
 		}
 		ninep.PackRlerror(req.Rc, errno)
 	} else {
-		size := min(len(req.Rc.Buf), int(req.Conn.Msize))
-		ninep.PackRerror(req.Rc, rerrorText(ename, size, req.Conn.Dotu), errno, req.Conn.Dotu)
+		ename = rerrorText(ename, len(req.Rc.Buf), req.Conn.Dotu)
+		ninep.PackRerror(req.Rc, ename, errno, req.Conn.Dotu)
 	}
 	req.Respond()
 }

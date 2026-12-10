@@ -64,3 +64,15 @@ func TestRespondLongError(t *testing.T) {
 		}
 	}
 }
+
+// No reply is longer than the msize the client negotiated: one that would
+// be is an Rerror.
+func TestReplyWithinMsize(t *testing.T) {
+	c, ops := startDotl(t)
+	long := strings.Repeat("x", 9000) // longer than the client's msize of 8192
+	rc := c.served(ops, func(fc *ninep.Fcall) error { return ninep.PackTreadlink(fc, 1) },
+		func(req *Req) { req.RespondRreadlink(long) })
+	if rc.Type != ninep.Rlerror {
+		t.Errorf("a reply longer than msize: got %.40v, want Rlerror", rc)
+	}
+}

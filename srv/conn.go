@@ -121,6 +121,11 @@ func (conn *Conn) recv() {
 			default:
 				req.Rc = ninep.NewFcall(conn.Msize)
 			}
+			// A reply is no longer than the msize the client
+			// negotiated, which a buffer made before the Tversion is.
+			if uint32(len(req.Rc.Buf)) > conn.Msize {
+				req.Rc.Buf = req.Rc.Buf[:conn.Msize]
+			}
 
 			req.Conn = conn
 			req.Tc = fc

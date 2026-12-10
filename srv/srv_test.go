@@ -112,6 +112,9 @@ func (c *testClient) recv() *ninep.Fcall {
 		c.t.Fatalf("read size: %v", err)
 	}
 	sz, _ := ninep.Gint32(buf)
+	if sz > uint32(len(buf)) {
+		c.t.Fatalf("a message of %d bytes, longer than the msize of %d", sz, len(buf))
+	}
 	if _, err := io.ReadFull(c.conn, buf[4:sz]); err != nil {
 		c.t.Fatalf("read message: %v", err)
 	}
