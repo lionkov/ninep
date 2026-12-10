@@ -283,7 +283,10 @@ func (*Fsrv) Readdir(req *Req) {
 	err := ninep.InitRreaddir(req.Rc, tc.Count)
 	n := 0
 	for i := tc.Offset; err == nil && i < uint64(len(fid.dirents)); i++ {
-		m := ninep.PackDirent(req.Rc.Data[n:], &fid.dirents[i])
+		m, perr := ninep.PackDirent(req.Rc.Data[n:], &fid.dirents[i])
+		if perr != nil {
+			continue // a name no message can carry
+		}
 		if m == 0 {
 			if n == 0 {
 				err = &ninep.Error{Err: "too small read size for dir entry", Errornum: ninep.EINVAL}

@@ -379,7 +379,10 @@ func (u *Ufs) entries(fid *Fid, f *os.File) ([]ninep.Dirent, error) {
 func packDirents(buf []byte, ents []ninep.Dirent, offset uint64) (int, error) {
 	n := 0
 	for i := offset; i < uint64(len(ents)); i++ {
-		m := ninep.PackDirent(buf[n:], &ents[i])
+		m, err := ninep.PackDirent(buf[n:], &ents[i])
+		if err != nil {
+			continue // a name no message can carry
+		}
 		if m == 0 {
 			if n == 0 {
 				return 0, &ninep.Error{Err: "too small read size for dir entry", Errornum: ninep.EINVAL}

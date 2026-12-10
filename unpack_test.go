@@ -469,9 +469,9 @@ func TestDirents(t *testing.T) {
 	}
 	n := 0
 	for i := range ents {
-		m := PackDirent(fc.Data[n:], &ents[i])
-		if m == 0 {
-			t.Fatalf("entry %d does not fit", i)
+		m, err := PackDirent(fc.Data[n:], &ents[i])
+		if err != nil || m == 0 {
+			t.Fatalf("entry %d does not fit: %v", i, err)
 		}
 		n += m
 	}
@@ -502,8 +502,8 @@ func TestDirents(t *testing.T) {
 	// An entry is written whole or not at all, and read whole or not
 	// at all.
 	buf := make([]byte, 64)
-	need := PackDirent(buf, &ents[1])
-	if PackDirent(buf[:need-1], &ents[1]) != 0 {
+	need, _ := PackDirent(buf, &ents[1])
+	if m, _ := PackDirent(buf[:need-1], &ents[1]); m != 0 {
 		t.Errorf("PackDirent wrote an entry into %d bytes, which needs %d", need-1, need)
 	}
 	for i := 0; i < need; i++ {

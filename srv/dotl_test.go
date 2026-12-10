@@ -296,7 +296,7 @@ func TestDotlLopenReaddir(t *testing.T) {
 
 	ent := ninep.Dirent{Qid: ninep.Qid{Path: 9}, Offset: 1, Type: ninep.DTREG, Name: "f"}
 	buf := make([]byte, 64)
-	n := ninep.PackDirent(buf, &ent)
+	n, _ := ninep.PackDirent(buf, &ent)
 	rc = c.served(ops, func(fc *ninep.Fcall) error { return ninep.PackTreaddir(fc, 2, 0, 100) },
 		func(req *Req) { req.RespondRreaddir(buf[:n]) })
 	if rc.Type != ninep.Rreaddir || !bytes.Equal(rc.Data, buf[:n]) {

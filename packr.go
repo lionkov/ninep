@@ -7,7 +7,7 @@ package ninep
 // Create a Rversion message in the specified Fcall.
 func PackRversion(fc *Fcall, msize uint32, version string) error {
 	size := 4 + 2 + len(version) /* msize[4] version[s] */
-	p, err := packCommon(fc, size, Rversion)
+	p, err := packCommon(fc, size, Rversion, version)
 	if err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func PackRerror(fc *Fcall, error string, errornum uint32, dotu bool) error {
 		size += 4 /* ecode[4] */
 	}
 
-	p, err := packCommon(fc, size, Rerror)
+	p, err := packCommon(fc, size, Rerror, error)
 	if err != nil {
 		return err
 	}
@@ -211,6 +211,9 @@ func PackRremove(fc *Fcall) error {
 // st.Nuid, st.Ngid, st.Nmuid and st.Ext. Otherwise these values will be
 // ignored.
 func PackRstat(fc *Fcall, d *Dir, dotu bool) error {
+	if err := checkStat(d, dotu); err != nil {
+		return err
+	}
 	stsz := statsz(d, dotu)
 	size := 2 + stsz /* stat[n] */
 	p, err := packCommon(fc, size, Rstat)

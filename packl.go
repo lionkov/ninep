@@ -78,7 +78,7 @@ func PackRlopen(fc *Fcall, qid *Qid, iounit uint32) error {
 // group gid (in fc.Ngid), and open it.
 func PackTlcreate(fc *Fcall, fid uint32, name string, flags, mode, gid uint32) error {
 	size := 4 + 2 + len(name) + 4 + 4 + 4 /* fid[4] name[s] flags[4] mode[4] gid[4] */
-	p, err := packCommon(fc, size, Tlcreate)
+	p, err := packCommon(fc, size, Tlcreate, name)
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func PackRlcreate(fc *Fcall, qid *Qid, iounit uint32) error {
 // directory fid a symlink to target, with the group gid (in fc.Ngid).
 func PackTsymlink(fc *Fcall, fid uint32, name, target string, gid uint32) error {
 	size := 4 + 2 + len(name) + 2 + len(target) + 4 /* fid[4] name[s] symtgt[s] gid[4] */
-	p, err := packCommon(fc, size, Tsymlink)
+	p, err := packCommon(fc, size, Tsymlink, name, target)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func PackRsymlink(fc *Fcall, qid *Qid) error {
 // device number major and minor, and the group gid (in fc.Ngid).
 func PackTmknod(fc *Fcall, fid uint32, name string, mode, major, minor, gid uint32) error {
 	size := 4 + 2 + len(name) + 4 + 4 + 4 + 4 /* fid[4] name[s] mode[4] major[4] minor[4] gid[4] */
-	p, err := packCommon(fc, size, Tmknod)
+	p, err := packCommon(fc, size, Tmknod, name)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func PackRmknod(fc *Fcall, qid *Qid) error {
 // name in the directory dfid.
 func PackTrename(fc *Fcall, fid, dfid uint32, name string) error {
 	size := 4 + 4 + 2 + len(name) /* fid[4] dfid[4] name[s] */
-	p, err := packCommon(fc, size, Trename)
+	p, err := packCommon(fc, size, Trename, name)
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func PackTreadlink(fc *Fcall, fid uint32) error {
 
 // Create a Rreadlink message in the specified Fcall.
 func PackRreadlink(fc *Fcall, target string) error {
-	p, err := packCommon(fc, 2+len(target), Rreadlink) /* target[s] */
+	p, err := packCommon(fc, 2+len(target), Rreadlink, target) /* target[s] */
 	if err != nil {
 		return err
 	}
@@ -283,7 +283,7 @@ func PackRsetattr(fc *Fcall) error {
 // empty, the list of the file's attribute names.
 func PackTxattrwalk(fc *Fcall, fid, newfid uint32, name string) error {
 	size := 4 + 4 + 2 + len(name) /* fid[4] newfid[4] name[s] */
-	p, err := packCommon(fc, size, Txattrwalk)
+	p, err := packCommon(fc, size, Txattrwalk, name)
 	if err != nil {
 		return err
 	}
@@ -315,7 +315,7 @@ func PackRxattrwalk(fc *Fcall, size uint64) error {
 // XATTR* flags. The attribute is set when the fid is clunked.
 func PackTxattrcreate(fc *Fcall, fid uint32, name string, size uint64, flags uint32) error {
 	msize := 4 + 2 + len(name) + 8 + 4 /* fid[4] name[s] attr_size[8] flags[4] */
-	p, err := packCommon(fc, msize, Txattrcreate)
+	p, err := packCommon(fc, msize, Txattrcreate, name)
 	if err != nil {
 		return err
 	}
@@ -404,7 +404,7 @@ func PackRfsync(fc *Fcall) error {
 // Create a Tlock message in the specified Fcall.
 func PackTlock(fc *Fcall, fid uint32, l *Lock) error {
 	size := 4 + 1 + 4 + 8 + 8 + 4 + 2 + len(l.ClientID) /* fid[4] type[1] flags[4] start[8] length[8] proc_id[4] client_id[s] */
-	p, err := packCommon(fc, size, Tlock)
+	p, err := packCommon(fc, size, Tlock, l.ClientID)
 	if err != nil {
 		return err
 	}
@@ -436,7 +436,7 @@ func PackRlock(fc *Fcall, status uint8) error {
 // Create a Tgetlock message in the specified Fcall. The lock's Flags are
 // not sent.
 func PackTgetlock(fc *Fcall, fid uint32, l *Lock) error {
-	p, err := packCommon(fc, 4+getlockSize(l), Tgetlock) /* fid[4] getlock */
+	p, err := packCommon(fc, 4+getlockSize(l), Tgetlock, l.ClientID) /* fid[4] getlock */
 	if err != nil {
 		return err
 	}
@@ -452,7 +452,7 @@ func PackTgetlock(fc *Fcall, fid uint32, l *Lock) error {
 // prevent the one Tgetlock asked about, or that lock with type LTUNLCK if
 // none would. The lock's Flags are not sent.
 func PackRgetlock(fc *Fcall, l *Lock) error {
-	p, err := packCommon(fc, getlockSize(l), Rgetlock)
+	p, err := packCommon(fc, getlockSize(l), Rgetlock, l.ClientID)
 	if err != nil {
 		return err
 	}
@@ -479,7 +479,7 @@ func pgetlock(l *Lock, p []byte) []byte {
 // directory dfid a hard link to the file fid.
 func PackTlink(fc *Fcall, dfid, fid uint32, name string) error {
 	size := 4 + 4 + 2 + len(name) /* dfid[4] fid[4] name[s] */
-	p, err := packCommon(fc, size, Tlink)
+	p, err := packCommon(fc, size, Tlink, name)
 	if err != nil {
 		return err
 	}
@@ -504,7 +504,7 @@ func PackRlink(fc *Fcall) error {
 // group gid (in fc.Ngid).
 func PackTmkdir(fc *Fcall, fid uint32, name string, mode, gid uint32) error {
 	size := 4 + 2 + len(name) + 4 + 4 /* dfid[4] name[s] mode[4] gid[4] */
-	p, err := packCommon(fc, size, Tmkdir)
+	p, err := packCommon(fc, size, Tmkdir, name)
 	if err != nil {
 		return err
 	}
@@ -530,7 +530,7 @@ func PackRmkdir(fc *Fcall, qid *Qid) error {
 // newdirfid (fc.Dfid, fc.Name).
 func PackTrenameat(fc *Fcall, olddirfid uint32, oldname string, newdirfid uint32, newname string) error {
 	size := 4 + 2 + len(oldname) + 4 + 2 + len(newname) /* olddirfid[4] oldname[s] newdirfid[4] newname[s] */
-	p, err := packCommon(fc, size, Trenameat)
+	p, err := packCommon(fc, size, Trenameat, oldname, newname)
 	if err != nil {
 		return err
 	}
@@ -556,7 +556,7 @@ func PackRrenameat(fc *Fcall) error {
 // directory fid. Flags is ATREMOVEDIR to remove a directory, else 0.
 func PackTunlinkat(fc *Fcall, fid uint32, name string, flags uint32) error {
 	size := 4 + 2 + len(name) + 4 /* dirfd[4] name[s] flags[4] */
-	p, err := packCommon(fc, size, Tunlinkat)
+	p, err := packCommon(fc, size, Tunlinkat, name)
 	if err != nil {
 		return err
 	}
@@ -578,18 +578,23 @@ func PackRunlinkat(fc *Fcall) error {
 
 // PackDirent writes the directory entry d to the start of buf, as Rreaddir
 // carries it, and returns the number of bytes written: 0 if buf is too
-// small to hold it.
-func PackDirent(buf []byte, d *Dirent) int {
+// small to hold it. It returns an error if d's name is longer than
+// MAXSTR bytes, which no buffer can hold: a listing leaves such an entry
+// out, since no message can name it.
+func PackDirent(buf []byte, d *Dirent) (int, error) {
+	if len(d.Name) > MAXSTR {
+		return 0, errLongString
+	}
 	n := 13 + 8 + 1 + 2 + len(d.Name) /* qid[13] offset[8] type[1] name[s] */
 	if n > len(buf) {
-		return 0
+		return 0, nil
 	}
 
 	p := pqid(&d.Qid, buf)
 	p = pint64(d.Offset, p)
 	p = pint8(d.Type, p)
 	pstr(d.Name, p)
-	return n
+	return n, nil
 }
 
 // UnpackDirent reads the directory entry at the start of buf, as Rreaddir

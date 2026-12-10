@@ -7,6 +7,7 @@ package srv
 import (
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/lionkov/ninep"
@@ -114,6 +115,50 @@ func TestFsrvExecFidRefusesWrite(t *testing.T) {
 	defer x.Unlock()
 	if len(x.data) != 0 {
 		t.Errorf("the file holds %q", x.data)
+	}
+}
+
+// A directory's listing leaves out a file whose name no message can
+// carry, and lists the rest.
+func TestFsrvListsNoLongName(t *testing.T) {
+	build := func(root *File, user ninep.User) {
+		addFile(t, root, strings.Repeat("x", ninep.MAXSTR+1), user, 0644, nil)
+		addFile(t, root, "short", user, 0644, nil)
+	}
+
+	c := startFsrv(t, build)
+	c.walk(1, 2)
+	c.ok("open", ninep.Ropen, func(fc *ninep.Fcall) error { return ninep.PackTopen(fc, 2, ninep.OREAD) })
+	var names []string
+	for off := uint64(0); ; {
+		rc := c.ok("read", ninep.Rread, func(fc *ninep.Fcall) error { return ninep.PackTread(fc, 2, off, 4096) })
+		if len(rc.Data) == 0 {
+			break
+		}
+		off += uint64(len(rc.Data))
+		for b := rc.Data; len(b) > 0; {
+			d, rest, _, err := ninep.UnpackDir(b, false)
+			if err != nil {
+				t.Fatalf("9P2000 listing: %v", err)
+			}
+			names = append(names, d.Name)
+			b = rest
+		}
+	}
+	if len(names) != 1 || names[0] != "short" {
+		t.Errorf("9P2000 listing: %.20q", names)
+	}
+
+	c = startTree(t, "9P2000.L", new(File), nil, build)
+	c.walk(1, 2)
+	c.ok("lopen", ninep.Rlopen, func(fc *ninep.Fcall) error { return ninep.PackTlopen(fc, 2, ninep.LORDONLY) })
+	rc := c.ok("readdir", ninep.Rreaddir, func(fc *ninep.Fcall) error { return ninep.PackTreaddir(fc, 2, 0, 4096) })
+	names = nil
+	for _, d := range unpackDirents(t, rc.Data) {
+		names = append(names, d.Name)
+	}
+	if !equalNames(names, []string{".", "..", "short"}) {
+		t.Errorf("9P2000.L listing: %.20q", names)
 	}
 }
 

@@ -5,14 +5,6 @@ that fixes it.
 
 ## Protocol (package ninep)
 
-### A string longer than 65535 bytes makes a corrupt message
-
-`pstr` writes the string's length as `uint16(len(s))` and then copies
-every byte, and the Pack functions size the message for every byte. A
-longer string gets a length prefix that disagrees with its contents, and
-the receiver misreads the rest of the message. The Pack functions should
-refuse such a string.
-
 ### Errnos are mistranslated on Windows
 
 `LinuxErrno` and `HostErrno` take 1 through 34, except 11, to be the

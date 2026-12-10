@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/lionkov/ninep"
 )
@@ -26,9 +27,30 @@ func (req *Req) RespondError(err interface{}) {
 		}
 		ninep.PackRlerror(req.Rc, errno)
 	} else {
-		ninep.PackRerror(req.Rc, ename, errno, req.Conn.Dotu)
+		size := min(len(req.Rc.Buf), int(req.Conn.Msize))
+		ninep.PackRerror(req.Rc, rerrorText(ename, size, req.Conn.Dotu), errno, req.Conn.Dotu)
 	}
 	req.Respond()
+}
+
+// rerrorText returns as much of the error message ename as an Rerror of
+// at most size bytes can carry, and no more than ninep.MAXSTR bytes, cut
+// at the start of a character. Its errno, which a 9P2000.u Rerror
+// carries as well, is what a program acts on; the message is for people,
+// and its start says the most.
+func rerrorText(ename string, size int, dotu bool) string {
+	n := size - (4 + 1 + 2 + 2) /* size[4] type[1] tag[2] ename[s] */
+	if dotu {
+		n -= 4 /* errno[4] */
+	}
+	n = max(0, min(n, ninep.MAXSTR))
+	if len(ename) <= n {
+		return ename
+	}
+	for n > 0 && !utf8.RuneStart(ename[n]) {
+		n--
+	}
+	return ename[:n]
 }
 
 // respond sends the response a Pack function made, or the error it

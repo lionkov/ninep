@@ -7,7 +7,7 @@ package ninep
 // Create a Tversion message in the specified Fcall.
 func PackTversion(fc *Fcall, msize uint32, version string) error {
 	size := 4 + 2 + len(version) /* msize[4] version[s] */
-	p, err := packCommon(fc, size, Tversion)
+	p, err := packCommon(fc, size, Tversion, version)
 	if err != nil {
 		return err
 	}
@@ -27,7 +27,7 @@ func PackTauth(fc *Fcall, fid uint32, uname string, aname string, unamenum uint3
 		size += 4 /* n_uname[4] */
 	}
 
-	p, err := packCommon(fc, size, Tauth)
+	p, err := packCommon(fc, size, Tauth, uname, aname)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func PackTattach(fc *Fcall, fid uint32, afid uint32, uname string, aname string,
 		size += 4
 	}
 
-	p, err := packCommon(fc, size, Tattach)
+	p, err := packCommon(fc, size, Tattach, uname, aname)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func PackTwalk(fc *Fcall, fid uint32, newfid uint32, wnames []string) error {
 		size += len(wnames[i])
 	}
 
-	p, err := packCommon(fc, size, Twalk)
+	p, err := packCommon(fc, size, Twalk, wnames...)
 	if err != nil {
 		return err
 	}
@@ -135,12 +135,13 @@ func PackTopen(fc *Fcall, fid uint32, mode uint8) error {
 // Otherwise the ext value is ignored.
 func PackTcreate(fc *Fcall, fid uint32, name string, perm uint32, mode uint8, ext string, dotu bool) error {
 	size := 4 + 2 + len(name) + 4 + 1 /* fid[4] name[s] perm[4] mode[1] */
-
+	strs := []string{name}
 	if dotu {
 		size += 2 + len(ext)
+		strs = append(strs, ext)
 	}
 
-	p, err := packCommon(fc, size, Tcreate)
+	p, err := packCommon(fc, size, Tcreate, strs...)
 	if err != nil {
 		return err
 	}
@@ -239,6 +240,9 @@ func PackTstat(fc *Fcall, fid uint32) error {
 // the function will create 9P2000.u message, otherwise the 9P2000.u
 // specific fields from the Stat value will be ignored.
 func PackTwstat(fc *Fcall, fid uint32, d *Dir, dotu bool) error {
+	if err := checkStat(d, dotu); err != nil {
+		return err
+	}
 	stsz := statsz(d, dotu)
 	size := 4 + 2 + stsz /* fid[4] stat[n] */
 	p, err := packCommon(fc, size, Twstat)

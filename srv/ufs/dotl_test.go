@@ -444,8 +444,8 @@ func TestDotlReaddir(t *testing.T) {
 		if rest := c.readdir(d, ents[1].Offset, 8192); len(rest) != 2 || rest[0] != ents[2] {
 			t.Errorf("resumed at %d: %v", ents[1].Offset, rest)
 		}
-		one := uint32(ninep.PackDirent(make([]byte, 100), &ents[2]))
-		if got := c.readdir(d, ents[1].Offset, one); len(got) != 1 || got[0] != ents[2] {
+		one, _ := ninep.PackDirent(make([]byte, 100), &ents[2])
+		if got := c.readdir(d, ents[1].Offset, uint32(one)); len(got) != 1 || got[0] != ents[2] {
 			t.Errorf("one entry: %v", got)
 		}
 		c.fails("readdir with no room for an entry", unix.EINVAL, func(fc *ninep.Fcall) error {

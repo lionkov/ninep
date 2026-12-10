@@ -198,6 +198,7 @@ const (
 	MSIZE   = 1048576 + IOHDRSZ // default message size (1048576+IOHdrSz)
 	IOHDRSZ = 24                // the non-data size of the Twrite messages
 	PORT    = 564               // default port for 9P file servers
+	MAXSTR  = 1<<16 - 1         // the longest string a message carries: its length is a 2-byte count
 )
 
 // Qid types
@@ -600,6 +601,8 @@ func pint64(val uint64, buf []byte) []byte {
 	return buf[8:]
 }
 
+// pstr writes val, which is at most MAXSTR bytes long: packCommon refuses
+// a message with a longer string.
 func pstr(val string, buf []byte) []byte {
 	n := uint16(len(val))
 	buf = pint16(n, buf)
@@ -614,6 +617,20 @@ func pqid(val *Qid, buf []byte) []byte {
 	buf = pint64(val.Path, buf)
 
 	return buf
+}
+
+// errLongString refuses a message that would carry a string longer than
+// MAXSTR bytes, or a stat longer than MAXSTR bytes in all.
+var errLongString = &Error{"string longer than 65535 bytes", EINVAL}
+
+// checkStat returns errLongString if d packed as a stat is longer than
+// MAXSTR bytes: the stat's size and the stat[n] of an Rstat or a Twstat
+// that carries it are 2-byte counts.
+func checkStat(d *Dir, dotu bool) error {
+	if statsz(d, dotu) > MAXSTR {
+		return errLongString
+	}
+	return nil
 }
 
 func statsz(d *Dir, dotu bool) int {
@@ -648,9 +665,14 @@ func pstat(d *Dir, buf []byte, dotu bool) []byte {
 	return buf
 }
 
-// Converts a Dir value to its on-the-wire representation and writes it to
-// the buf. Returns the number of bytes written, 0 if there is not enough space.
+// PackDir returns d as a stat, as a directory's Rread carries it, in
+// 9P2000.u form if dotu is true; or nil if d is longer than a stat can
+// be, MAXSTR bytes. A listing leaves such a file out, since no message
+// can carry its stat.
 func PackDir(d *Dir, dotu bool) []byte {
+	if checkStat(d, dotu) != nil {
+		return nil
+	}
 	sz := statsz(d, dotu)
 	buf := make([]byte, sz)
 	pstat(d, buf, dotu)
@@ -723,7 +745,17 @@ func SetTag(fc *Fcall, tag uint16) {
 	pint16(tag, fc.Pkt[5:])
 }
 
-func packCommon(fc *Fcall, size int, id uint8) ([]byte, error) {
+// packCommon starts in fc a message of type id whose body takes size
+// bytes, and returns the buffer the body goes in. It refuses the message
+// if a string in strs, those the body carries, is longer than MAXSTR
+// bytes, or if fc's buffer cannot hold it.
+func packCommon(fc *Fcall, size int, id uint8, strs ...string) ([]byte, error) {
+	for _, s := range strs {
+		if len(s) > MAXSTR {
+			return nil, errLongString
+		}
+	}
+
 	size += 4 + 1 + 2 /* size[4] id[1] tag[2] */
 	if len(fc.Buf) < int(size) {
 		return nil, &Error{"buffer too small", EINVAL}
